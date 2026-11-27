@@ -31,10 +31,13 @@ jobs:
           $env:TELERADMON_DATA = "$PWD\smoke"
           .\dist\TeleradMonitor.exe demo
           $p = Start-Process .\dist\TeleradMonitor.exe -ArgumentList 'run','--port','18445','--bind','127.0.0.1' -PassThru
-          Start-Sleep 5
-          $r = Invoke-WebRequest http://127.0.0.1:18445/api/health -UseBasicParsing
+          $r = $null
+          for ($i = 0; $i -lt 20 -and -not $r; $i++) {
+            Start-Sleep 2
+            try { $r = Invoke-WebRequest http://127.0.0.1:18445/api/health -UseBasicParsing } catch { Write-Host "cakam na start ($i)" }
+          }
+          Stop-Process $p -ErrorAction SilentlyContinue
+          if (-not $r -or $r.StatusCode -ne 200) { exit 1 }
           Write-Host $r.Content
-          Stop-Process $p
-          if ($r.StatusCode -ne 200) { exit 1 }
       - uses: actions/upload-artifact@v4
         with: { name: TeleradMonitor-exe, path: dist/TeleradMonitor.exe }
