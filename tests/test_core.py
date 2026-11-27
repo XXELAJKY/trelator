@@ -245,3 +245,93 @@ def test_unmatched_assign_alias_reprocesses(conn):
     uid = admin.list_unmatched(conn)[0]["id"]; admin.dismiss_unmatched(conn, uid)
     assert admin.list_unmatched(conn) == []
     with pytest.raises(admin.AdminError): admin.dismiss_unmatched(conn, uid)
+
+
+# ---- Nastavenia: schránky, IMAP (falošný server), mapovanie fáz, retencia
+from teleradmon import vault, imap_poller
+
+class FakeIMAP:
+    store = {"INBOX": []}            # uid -> raw
+    fail_login = False
+    def __init__(self, host, port, ssl_context=None, timeout=None): self.sel = None
+    def login(self, u, p):
+        if FakeIMAP.fail_login or p != "tajne-heslo": raise imaplib.IMAP4.error("AUTHENTICATIONFAILED")
+        return "OK", []
+    def create(self, f): FakeIMAP.store.setdefault(f, []); return "OK", []
+    def select(self, f, readonly=False):
+        if f not in FakeIMAP.store: return "NO", []
+        self.sel = f; return "OK", [str(len(FakeIMAP.store[f])).encode()]
+    def uid(self, cmd, *a):
+        box = FakeIMAP.store[self.sel]
+        if cmd == "search": return "OK", [b" ".join(str(i).encode() for i in range(len(box)))]
+        if cmd == "fetch": return "OK", [(b"1 (BODY[] {1}", box[int(a[0])]), b")"]
+        if cmd == "copy": FakeIMAP.store[a[1]].append(box[int(a[0])]); return "OK", []
+        if cmd == "store": box[int(a[0])] = None; return "OK", []
+    def expunge(self): FakeIMAP.store[self.sel] = [x for x in FakeIMAP.store[self.sel] if x is not None]; return "OK", []
+    def logout(self): return "BYE", []
+
+import imaplib
+
+@pytest.fixture()
+def fakeimap(monkeypatch):
+    vault._backend = {}
+    FakeIMAP.store = {"INBOX": []}; FakeIMAP.fail_login = False
+    monkeypatch.setattr(imaplib, "IMAP4_SSL", FakeIMAP)
+    yield FakeIMAP
+    vault._backend = None
+
+def test_mailbox_crud_test_and_poll(conn, fakeimap):
+    cfg = {"timezone": "Europe/Bratislava", "imap_archive_folder": "Archiv"}
+    with pytest.raises(admin.AdminError): admin.save_mailbox(conn, {"name": "M", "system": "T3C", "host": "bad host/x", "username": "u"})
+    with pytest.raises(admin.AdminError): admin.save_mailbox(conn, {"name": "M", "system": "T3C", "host": "imap.test", "port": 99999, "username": "u"})
+    mid = admin.save_mailbox(conn, {"name": "T3C schranka", "system": "T3C", "host": "imap.test", "username": "u", "password": "tajne-heslo"})
+    lst = admin.list_mailboxes(conn)
+    assert lst[0]["has_password"] and "password" not in lst[0] and "tajne" not in str(lst)          # heslo sa nikdy nevracia
+    assert admin.test_mailbox(conn, mid) == {"ok": True, "messages": 0}
+    fakeimap.store["INBOX"] += [mail(SUB.format("odoslaná pre"), T3, "im1"), mail(SUB.format("uložená inštitúciou"), T3, "im2"), b"nie je e-mail \xff"]
+    assert admin.test_mailbox(conn, mid)["messages"] == 3                                         # test nič nemení
+    n = imap_poller.poll_and_record(conn, conn.execute("SELECT * FROM mailboxes").fetchone(), cfg)
+    assert n >= 2 and fakeimap.store["INBOX"] == [] and len(fakeimap.store["Archiv"]) == n
+    assert (VIV, "SENT") in evs(conn) and (VIV, "RECV") in evs(conn)
+    row = conn.execute("SELECT last_ok, last_error, last_count FROM mailboxes").fetchone(); assert row[0] and row[1] is None and row[2] == n
+    # zlé heslo: chyba sa zaznamená, nepadne tichý úspech
+    admin.save_mailbox(conn, {"id": mid, "name": "T3C schranka", "system": "T3C", "host": "imap.test", "username": "u", "password": "zle"})
+    assert admin.test_mailbox(conn, mid)["ok"] is False
+    with pytest.raises(Exception): imap_poller.poll_and_record(conn, conn.execute("SELECT * FROM mailboxes").fetchone(), cfg)
+    assert "AUTHENTICATIONFAILED" in conn.execute("SELECT last_error FROM mailboxes").fetchone()[0]
+    # úprava bez hesla heslo nezmaže
+    admin.save_mailbox(conn, {"id": mid, "name": "T3C schranka", "system": "T3C", "host": "imap.test", "username": "u"})
+    assert vault.get(f"mailbox-{mid}") == "zle"
+    admin.delete_mailbox(conn, mid); assert vault.get(f"mailbox-{mid}") is None
+
+def test_settings_validation_and_t3c_map(conn):
+    cfg = {"timezone": "Europe/Bratislava", "imap_poll_seconds": 60, "imap_archive_folder": "A", "retention_days": 0}
+    for bad in ({"timezone": "Mars/Olympus"}, {"imap_poll_seconds": 5}, {"retention_days": 7}, {"imap_archive_folder": ""}):
+        with pytest.raises(admin.AdminError): admin.save_settings(conn, cfg, {"general": bad})
+    with pytest.raises(admin.AdminError): admin.save_settings(conn, cfg, {"t3c_map": {"SENT": "NIECO"}})
+    admin.save_settings(conn, cfg, {"general": {"imap_poll_seconds": 120, "retention_days": 365}, "t3c_map": {"SENT": "SENT", "STORED": "RECV", "DOWNLOADED": "RECV"}})
+    assert cfg["imap_poll_seconds"] == 120 and admin.get_settings(conn, cfg)["t3c_map"]["DOWNLOADED"] == "RECV"
+    c2 = {"timezone": "x", "imap_poll_seconds": 1, "imap_archive_folder": "x", "retention_days": 0}; admin.apply_general(conn, c2)      # prežije reštart
+    assert c2["retention_days"] == 365
+    # mapovanie sa použije hneď: stiahnutá => príjem
+    assert ingest.ingest(conn, mail(SUB.format("stiahnutá inštitúciou"), T3, "st-dl")) == "event"
+
+def test_retention_purges_personal_data_only(conn):
+    ingest.ingest(conn, ep(uid="r.1") if False else mail("ePACS notifikace", ep(uid="r.1"), "ret1", frm=EPF))
+    row = conn.execute("SELECT day, patient_name, patient_rc FROM events").fetchone(); assert row[1] and row[2]
+    from datetime import date, timedelta
+    assert imap_poller.purge_personal(conn, 0) == {"events": 0, "mails": 0}
+    assert imap_poller.purge_personal(conn, 365, today=date.fromisoformat(row[0])) == {"events": 0, "mails": 0}        # ešte v lehote
+    r = imap_poller.purge_personal(conn, 365, today=date.fromisoformat(row[0]) + timedelta(days=400))
+    total = conn.execute("SELECT COUNT(*) FROM events").fetchone()[0]
+    assert r["events"] == total >= 1 and r["mails"] >= 1
+    assert not conn.execute("SELECT 1 FROM events WHERE patient_name IS NOT NULL OR patient_rc IS NOT NULL").fetchone()      # osobné údaje preč
+    assert conn.execute("SELECT COUNT(*) FROM events WHERE direction IS NOT NULL").fetchone()[0] == total                   # štatistika ostáva
+
+def test_web_settings_rbac(web):
+    jar = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "recepcia", "password": "recepcia"}, jar)
+    for pth in ("/api/admin/mailboxes", "/api/admin/settings"): assert call(web, pth, jar=jar)[0] == 403
+    assert call(web, "/api/admin/mailbox/test", {"id": 1}, jar)[0] == 403 and call(web, "/api/admin/settings/save", {}, jar)[0] == 403
+    ja = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "admin", "password": "admin"}, ja)
+    st, s, _ = call(web, "/api/admin/settings", jar=ja); assert st == 200 and s["general"]["timezone"] and s["stages"]
+    assert call(web, "/api/admin/settings/save", {"general": {"timezone": "Mars/X"}}, ja)[0] == 400

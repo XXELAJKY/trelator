@@ -117,7 +117,7 @@ function render(keepFocus) {
   const cur = S.route === "detail" ? "overview" : S.route;
   let view;
   if (S.route === "overview") view = overview(); else if (S.route === "detail") view = detail(); else if (S.route === "unmatched") view = adminUnmatched();
-  else if (S.route === "workplaces") view = adminWorkplaces(); else if (S.route === "users") view = adminUsers();
+  else if (S.route === "workplaces") view = adminWorkplaces(); else if (S.route === "users") view = adminUsers(); else if (S.route === "settings") view = adminSettings();
   else view = h("div", { class: "content" }, h("div", { class: "card empty" }, "Táto obrazovka sa pripravuje v ďalšej etape."));
   root.append(h("div", { class: "app" },
     h("header", { class: "hdr" }, h("div", { class: "brand" }, logo(), h("div", {}, h("b", {}, "Via.Imagia"), h("span", {}, "Teleradiológia Monitor"))),

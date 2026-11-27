@@ -14,6 +14,7 @@ DEFAULTS = {
     "imap_poll_seconds": 60,
     "imap_archive_folder": "Teleradmon-Spracovane",
     "report_time": "06:30",
+    "retention_days": 0,           # 0 = osobné údaje sa nemažú
 }
 
 def data_dir() -> Path:

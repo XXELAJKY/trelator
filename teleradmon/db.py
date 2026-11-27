@@ -39,6 +39,10 @@ CREATE TABLE IF NOT EXISTS sessions(
 CREATE TABLE IF NOT EXISTS api_tokens(
   id INTEGER PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, created_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS settings(key TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS mailboxes(
+  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, system TEXT NOT NULL CHECK(system IN('EPACS','T3C')),
+  host TEXT NOT NULL, port INTEGER NOT NULL DEFAULT 993, username TEXT NOT NULL, folder TEXT NOT NULL DEFAULT 'INBOX',
+  active INTEGER NOT NULL DEFAULT 1, last_ok TEXT, last_error TEXT, last_count INTEGER);
 """
 
 def connect(path=None) -> sqlite3.Connection:

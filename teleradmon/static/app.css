@@ -59,3 +59,4 @@ td{padding:10px 12px;border-top:1px solid var(--line-soft);vertical-align:middle
 td .err{min-height:0}
 .svcell{min-width:230px}.svc label{white-space:nowrap}.svc[hidden],.svcell [hidden]{display:none}.svc.off{opacity:1}
 td .inp:not(.wide){max-width:190px}
+.inp.narrow{width:90px}.okc{color:var(--ok)}.errc{color:var(--err)}.pad{padding:4px 18px}.stage{display:inline-block;min-width:170px;font-size:13px}.chead .cs.okc,.cs.errc{white-space:normal}

@@ -144,3 +144,84 @@ function adminUnmatched() {
         h("tbody", {}, rows.length ? rows.map(rowFor) : h("tr", {}, h("td", { colspan: 5, class: "empty" }, "Nič na zaradenie."))))))];
   });
 }
+
+/* ---------------------------------------------------------------- Nastavenia */
+const STAGE_LABEL = { CREATED: "vytvorená", AVAILABLE: "dostupná", SENT: "odoslaná", STORED: "uložená", DOWNLOADED: "stiahnutá" };
+const DIR_LABEL = { "": "nepočítať", SENT: "odoslané (od nás preč)", RECV: "prijaté (k nám)" };
+const fmtTime = (v) => (v ? v.slice(0, 16).replace("T", " ") : "–");
+
+function adminSettings() {
+  return selfRefreshing(async (reload) => {
+    const [mbs, st] = await Promise.all([api("/api/admin/mailboxes"), api("/api/admin/settings")]);
+    const msg = h("div", { class: "err" }), ok = h("div", { class: "cs" });
+
+    /* --- schránky */
+    const mailboxMsg = h("div", { class: "err" });
+    const sysSel = (v) => h("select", { class: "inp" }, Object.entries(SYS_LABEL).map(([k, l]) => h("option", { value: k, selected: k === v || null }, l)));
+    const form = (m) => {
+      const f = {
+        name: h("input", { class: "inp", placeholder: "Názov (napr. ePACS notifikácie)", value: m ? m.name : "" }),
+        system: sysSel(m ? m.system : "EPACS"),
+        host: h("input", { class: "inp", placeholder: "IMAP server", value: m ? m.host : "" }),
+        port: h("input", { class: "inp narrow", type: "number", value: m ? m.port : 993 }),
+        username: h("input", { class: "inp", placeholder: "Používateľ", autocomplete: "off", value: m ? m.username : "" }),
+        password: h("input", { class: "inp", type: "password", autocomplete: "new-password", placeholder: m && m.has_password ? "Heslo je nastavené (nechať prázdne)" : "Heslo" }),
+        folder: h("input", { class: "inp", placeholder: "Priečinok", value: m ? m.folder : "INBOX" }),
+      };
+      const get = (active) => ({ id: m ? m.id : undefined, name: f.name.value, system: f.system.value, host: f.host.value, port: f.port.value,
+        username: f.username.value, password: f.password.value, folder: f.folder.value, active });
+      return { f, get };
+    };
+    const nb = form(null);
+    const addCard = h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Pridať poštovú schránku"),
+      h("div", { class: "cs" }, "Jedna schránka na systém (ePACS, T3C). Pracovisko sa rozpozná z obsahu e-mailu. Spracované e-maily sa presúvajú do archívneho priečinka. Pripojenie je šifrované (IMAP cez SSL, port 993)."))),
+      h("div", { class: "form-row" }, ...Object.values(nb.f), h("button", { class: "btn pri", on: { click: () => act("/api/admin/mailbox/save", nb.get(true), mailboxMsg, reload) } }, "Pridať")), mailboxMsg);
+
+    const rowFor = (m) => {
+      const e = form(m), rm = h("div", { class: "err" }), res = h("div", { class: "cs" });
+      const run = async (path, label) => {
+        res.textContent = label + "…";
+        try {
+          const r = await api(path, { method: "POST", body: JSON.stringify({ id: m.id }) });
+          res.textContent = r.ok ? (r.messages !== undefined ? "Spojenie v poriadku, v schránke je " + r.messages + " správ." : "Spracovaných e-mailov: " + r.processed) : "Chyba: " + r.error;
+          res.className = "cs " + (r.ok ? "okc" : "errc");
+          if (path.endsWith("/poll")) { setTimeout(reload, 1500); }
+        } catch (x) { res.textContent = x.message; res.className = "cs errc"; }
+      };
+      return h("tr", {},
+        h("td", {}, e.f.name, h("div", { class: "form-row tight" }, e.f.system)),
+        h("td", {}, e.f.host, h("div", { class: "form-row tight" }, h("label", { class: "inl" }, "Port ", e.f.port))),
+        h("td", {}, e.f.username, h("div", { class: "form-row tight" }, e.f.password)),
+        h("td", {}, e.f.folder),
+        h("td", {}, h("span", { class: "badge " + (!m.active ? "b-neutral" : m.last_error ? "b-err" : m.last_ok ? "b-ok" : "b-yellow") }, !m.active ? "vypnutá" : m.last_error ? "chyba" : m.last_ok ? "beží" : "ešte nebežala"),
+          h("div", { class: "muted small" }, "Posledne: " + fmtTime(m.last_ok), m.last_count !== null ? " (" + m.last_count + " e-mailov)" : ""),
+          m.last_error ? h("div", { class: "errc small" }, m.last_error) : null, !m.has_password ? h("div", { class: "errc small" }, "Chýba heslo") : null),
+        h("td", { class: "nowrap" }, h("button", { class: "btn", on: { click: () => act("/api/admin/mailbox/save", e.get(m.active), rm, reload) } }, "Uložiť"), " ",
+          h("button", { class: "btn", on: { click: () => run("/api/admin/mailbox/test", "Skúšam spojenie") } }, "Test spojenia"), " ",
+          h("button", { class: "btn", on: { click: () => run("/api/admin/mailbox/poll", "Sťahujem poštu") } }, "Spracovať teraz"), " ",
+          h("button", { class: "btn", on: { click: () => act("/api/admin/mailbox/save", e.get(!m.active), rm, reload) } }, m.active ? "Vypnúť" : "Zapnúť"), " ",
+          h("button", { class: "btn", on: { click: () => confirm("Zmazať schránku „" + m.name + "“ aj s uloženým heslom?") && act("/api/admin/mailbox/delete", { id: m.id }, rm, reload) } }, "Zmazať"), rm, res));
+    };
+    const listCard = h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Poštové schránky"), h("div", { class: "cs" }, mbs.length + " schránok"))),
+      h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Názov a systém", "Server", "Používateľ a heslo", "Priečinok", "Stav", "Akcie"].map((x) => h("th", {}, x)))),
+        h("tbody", {}, mbs.length ? mbs.map(rowFor) : h("tr", {}, h("td", { colspan: 6, class: "empty" }, "Zatiaľ žiadna schránka. Pridajte ju vyššie."))))));
+
+    /* --- všeobecné + T3C */
+    const g = st.general;
+    const tz = h("input", { class: "inp", value: g.timezone }), poll = h("input", { class: "inp narrow", type: "number", value: g.imap_poll_seconds });
+    const arch = h("input", { class: "inp", value: g.imap_archive_folder }), ret = h("input", { class: "inp narrow", type: "number", value: g.retention_days });
+    const maps = {};
+    const mapRows = st.stages.map((s) => { maps[s] = h("select", { class: "inp" }, Object.entries(DIR_LABEL).map(([k, l]) => h("option", { value: k, selected: k === st.t3c_map[s] || null }, l))); return h("div", { class: "form-row tight" }, h("span", { class: "stage" }, "T3C: " + STAGE_LABEL[s]), maps[s]); });
+    const saveAll = async () => {
+      const body = { general: { timezone: tz.value, imap_poll_seconds: Number(poll.value), imap_archive_folder: arch.value, retention_days: Number(ret.value) }, t3c_map: Object.fromEntries(Object.entries(maps).map(([k, v]) => [k, v.value])) };
+      if (await act("/api/admin/settings/save", body, msg, reload)) { ok.textContent = "Uložené " + new Date().toLocaleTimeString("sk-SK"); }
+    };
+    const setCard = h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Všeobecné nastavenia"), ok)),
+      h("div", { class: "form-row" }, h("label", { class: "inl" }, "Časová zóna ", tz), h("label", { class: "inl" }, "Kontrola schránky každých ", poll, " s"), h("label", { class: "inl" }, "Archívny priečinok ", arch)),
+      h("div", { class: "form-row" }, h("label", { class: "inl" }, "Mazať osobné údaje po ", ret, " dňoch (0 = nemazať; min. 30)"),
+        h("span", { class: "muted small" }, "Zmaže meno, rodné číslo a text e-mailu. Štatistika, rok narodenia a pohlavie ostávajú.")),
+      h("div", { class: "cs pad" }, "Ktoré fázy štúdie z T3C sa počítajú. Zmena platí pre nové e-maily."), ...mapRows,
+      h("div", { class: "form-row" }, h("button", { class: "btn pri", on: { click: saveAll } }, "Uložiť nastavenia")), msg);
+    return [listCard, addCard, setCard];
+  });
+}

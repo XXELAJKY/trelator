@@ -1,7 +1,8 @@
 """Správa pracovísk, aliasov a používateľov (Admin UI). Čisté funkcie nad spojením SQLite, vynucujú pravidlá na serveri."""
-import re
+import re, json
 from datetime import date
-from . import security, rbac, ingest, parsers
+from zoneinfo import ZoneInfo
+from . import security, rbac, ingest, parsers, vault, imap_poller
 
 PREFIX = {"EPACS": "ePACS ", "T3C": "T3C "}
 
@@ -208,3 +209,152 @@ def assign_unmatched(conn, instance_id, alias, tz):
     """Pridá alias k nášmu pracovisku a znova spracuje všetky nezaradené e-maily."""
     add_alias(conn, instance_id, alias)
     return ingest.reprocess_unmatched(conn, tz)
+
+
+# ---------------------------------------------------------------- poštové schránky
+def _mb_key(mid):
+    return imap_poller.secret_key(mid)
+
+
+def list_mailboxes(conn):
+    out = []
+    for r in conn.execute("SELECT * FROM mailboxes ORDER BY system, name"):
+        out.append({"id": r["id"], "name": r["name"], "system": r["system"], "host": r["host"], "port": r["port"],
+                    "username": r["username"], "folder": r["folder"], "active": bool(r["active"]),
+                    "has_password": vault.has(_mb_key(r["id"])), "last_ok": r["last_ok"], "last_error": r["last_error"],
+                    "last_count": r["last_count"]})
+    return out
+
+
+def save_mailbox(conn, d):
+    name = _text(d.get("name"), "Názov", 1, 100)
+    system = str(d.get("system") or "")
+    if system not in PREFIX:
+        raise AdminError("Systém musí byť EPACS alebo T3C")
+    host = _text(d.get("host"), "Server", 3, 253)
+    if re.search(r"[\s/]", host):
+        raise AdminError("Server: zadajte len názov (napr. imap.example.com)")
+    try:
+        port = int(d.get("port") or 993)
+    except (TypeError, ValueError):
+        raise AdminError("Port musí byť číslo")
+    if not 1 <= port <= 65535:
+        raise AdminError("Port musí byť 1–65535")
+    user = _text(d.get("username"), "Používateľ", 1, 200)
+    folder = _text(d.get("folder") or "INBOX", "Priečinok", 1, 100)
+    active = 1 if d.get("active", True) else 0
+    pw = d.get("password") or ""
+    dup = conn.execute("SELECT id FROM mailboxes WHERE name=? COLLATE NOCASE", (name,)).fetchone()
+    if d.get("id"):
+        mid = int(d["id"])
+        if not conn.execute("SELECT 1 FROM mailboxes WHERE id=?", (mid,)).fetchone():
+            raise AdminError("Schránka neexistuje", 404)
+        if dup and dup["id"] != mid:
+            raise AdminError("Schránka s týmto názvom už existuje", 409)
+        conn.execute("UPDATE mailboxes SET name=?, system=?, host=?, port=?, username=?, folder=?, active=? WHERE id=?",
+                     (name, system, host, port, user, folder, active, mid))
+    else:
+        if dup:
+            raise AdminError("Schránka s týmto názvom už existuje", 409)
+        mid = conn.execute("INSERT INTO mailboxes(name,system,host,port,username,folder,active) VALUES(?,?,?,?,?,?,?)",
+                           (name, system, host, port, user, folder, active)).lastrowid
+    conn.commit()
+    if pw:
+        try:
+            vault.put(_mb_key(mid), pw)
+        except vault.VaultError as e:
+            raise AdminError(str(e), 500)
+    return mid
+
+
+def delete_mailbox(conn, mid):
+    if not conn.execute("DELETE FROM mailboxes WHERE id=?", (int(mid),)).rowcount:
+        raise AdminError("Schránka neexistuje", 404)
+    conn.commit()
+    vault.remove(_mb_key(int(mid)))
+
+
+def _mailbox(conn, mid):
+    r = conn.execute("SELECT * FROM mailboxes WHERE id=?", (int(mid),)).fetchone()
+    if not r:
+        raise AdminError("Schránka neexistuje", 404)
+    return r
+
+
+def test_mailbox(conn, mid):
+    mb = _mailbox(conn, mid)
+    try:
+        return imap_poller.test_mailbox(mb)
+    except Exception as e:
+        return {"ok": False, "error": str(e)[:300] or type(e).__name__}
+
+
+def poll_now(open_conn, cfg, mid):
+    c = open_conn()
+    try:
+        mb = _mailbox(c, mid)
+        try:
+            return {"ok": True, "processed": imap_poller.poll_and_record(c, mb, cfg)}
+        except Exception as e:
+            return {"ok": False, "error": str(e)[:300] or type(e).__name__}
+    finally:
+        c.close()
+
+
+# ---------------------------------------------------------------- všeobecné nastavenia + mapovanie fáz T3C
+T3C_STAGES = ("CREATED", "AVAILABLE", "SENT", "STORED", "DOWNLOADED")
+GENERAL_KEYS = ("timezone", "imap_poll_seconds", "imap_archive_folder", "retention_days")
+
+
+def apply_general(conn, cfg):
+    """Pri štarte prekryje config hodnotami uloženými v DB."""
+    for k in GENERAL_KEYS:
+        v = ingest.get_setting(conn, k, None)
+        if v is not None:
+            cfg[k] = v
+
+
+def get_settings(conn, cfg):
+    m = ingest.get_setting(conn, "t3c_stage_map", ingest.DEFAULT_T3C_STAGE_MAP)
+    return {"general": {k: cfg[k] for k in GENERAL_KEYS}, "t3c_map": {s: m.get(s, "") for s in T3C_STAGES}, "stages": list(T3C_STAGES)}
+
+
+def _put_setting(conn, key, value):
+    conn.execute("INSERT INTO settings(key,value) VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", (key, json.dumps(value)))
+
+
+def save_settings(conn, cfg, d):
+    g = d.get("general") or {}
+    new = {}
+    if "timezone" in g:
+        tz = str(g["timezone"]).strip()
+        try:
+            ZoneInfo(tz)
+        except Exception:
+            raise AdminError("Neznáma časová zóna (napr. Europe/Bratislava)")
+        new["timezone"] = tz
+    if "imap_poll_seconds" in g:
+        v = int(g["imap_poll_seconds"])
+        if not 15 <= v <= 3600:
+            raise AdminError("Interval kontroly schránky: 15–3600 s")
+        new["imap_poll_seconds"] = v
+    if "imap_archive_folder" in g:
+        new["imap_archive_folder"] = _text(g["imap_archive_folder"], "Archívny priečinok", 1, 100)
+    if "retention_days" in g:
+        v = int(g["retention_days"])
+        if not (v == 0 or 30 <= v <= 3650):
+            raise AdminError("Uchovávanie osobných údajov: 0 (nemazať) alebo 30–3650 dní")
+        new["retention_days"] = v
+    mp = d.get("t3c_map")
+    if mp is not None:
+        clean = {}
+        for s, v in mp.items():
+            if s not in T3C_STAGES or v not in ("", "SENT", "RECV"):
+                raise AdminError("Neplatné mapovanie fáz T3C")
+            if v:
+                clean[s] = v
+        _put_setting(conn, "t3c_stage_map", clean)
+    for k, v in new.items():
+        _put_setting(conn, k, v)
+        cfg[k] = v
+    conn.commit()

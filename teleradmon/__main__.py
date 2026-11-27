@@ -14,6 +14,7 @@ def main():
     if a.port: cfg["port"] = a.port
     if a.bind: cfg["bind"] = a.bind
     conn = db.connect()
+    from . import admin; admin.apply_general(conn, cfg)
     if a.cmd == "demo":
         if conn.execute("SELECT COUNT(*) FROM instances").fetchone()[0]: raise SystemExit("DB nie je prázdna")
         demo.seed(conn); print("Demo dáta vytvorené. Prihlásenie: admin/admin, marketing/marketing, ekonom/ekonom, recepcia/recepcia"); return

@@ -13,6 +13,12 @@ CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src '
        "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
 _fails = {}   # ip -> (count, first_ts)  jednoduchý limit pokusov o prihlásenie
 
+def _test_mb(mid):
+    c = db.connect()
+    try: return admin.test_mailbox(c, mid)
+    finally: c.close()
+
+
 class App:
     def __init__(self, cfg, conn=None):
         self.cfg = cfg
@@ -95,8 +101,15 @@ def make_handler(app: App):
                     elif path == "/api/admin/unmatched/assign": r = admin.assign_unmatched(app.conn, b.get("instance_id"), b.get("alias"), app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/reprocess": r = ingest.reprocess_unmatched(app.conn, app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/dismiss": admin.dismiss_unmatched(app.conn, b.get("id")); r = {"ok": True}
+                    elif path == "/api/admin/mailbox/save": r = {"id": admin.save_mailbox(app.conn, b)}
+                    elif path == "/api/admin/mailbox/delete": admin.delete_mailbox(app.conn, b.get("id")); r = {"ok": True}
+                    elif path == "/api/admin/settings/save": admin.save_settings(app.conn, app.cfg, b); r = {"ok": True}
+                    elif path in ("/api/admin/mailbox/test", "/api/admin/mailbox/poll"): r = None
                     elif path == "/api/admin/user/save": r = {"id": admin.save_user(app.conn, b, user["id"])}
                     else: return self._send(404, {"error": "nenájdené"})
+                if r is None:
+                    mid = int(b.get("id"))
+                    r = _test_mb(mid) if path.endswith("/test") else admin.poll_now(db.connect, app.cfg, mid)
                 log.info("admin %s: %s", user["username"], path)
                 return self._send(200, r)
             except admin.AdminError as e:
@@ -146,6 +159,12 @@ def make_handler(app: App):
             if path == "/api/admin/instances":
                 if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, admin.list_instances(app.conn))
+            if path == "/api/admin/mailboxes":
+                if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                with app.lock: return self._send(200, admin.list_mailboxes(app.conn))
+            if path == "/api/admin/settings":
+                if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                with app.lock: return self._send(200, admin.get_settings(app.conn, app.cfg))
             if path == "/api/admin/users":
                 if not c["users"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, admin.list_users(app.conn))
