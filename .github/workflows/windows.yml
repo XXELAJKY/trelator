@@ -1,0 +1,40 @@
+name: windows-build
+on: [push, pull_request, workflow_dispatch]
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.13', architecture: 'x64' }
+      - name: Syntax check of PowerShell scripts (Windows PowerShell 5.1)
+        shell: powershell
+        run: |
+          $bad = 0
+          Get-ChildItem scripts -Filter *.ps1 | ForEach-Object {
+            $e = $null; [void][System.Management.Automation.Language.Parser]::ParseFile($_.FullName, [ref]$null, [ref]$e)
+            if ($e) { $bad++; $e | ForEach-Object { Write-Host "$($_.Extent.File):$($_.Extent.StartLineNumber) $($_.Message)" } } else { Write-Host "OK $($_.Name)" }
+          }
+          if ($bad) { exit 1 }
+      - name: Check environment (with auto fix)
+        shell: powershell
+        run: .\scripts\check-env.cmd -Fix
+      - name: Tests
+        shell: powershell
+        run: .\scripts\test.cmd
+      - name: Build exe
+        shell: powershell
+        run: .\scripts\build.cmd -NoInstaller -SkipTests
+      - name: Smoke test exe
+        shell: powershell
+        run: |
+          $env:TELERADMON_DATA = "$PWD\smoke"
+          .\dist\TeleradMonitor.exe demo
+          $p = Start-Process .\dist\TeleradMonitor.exe -ArgumentList 'run','--port','18445','--bind','127.0.0.1' -PassThru
+          Start-Sleep 5
+          $r = Invoke-WebRequest http://127.0.0.1:18445/api/health -UseBasicParsing
+          Write-Host $r.Content
+          Stop-Process $p
+          if ($r.StatusCode -ne 200) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        with: { name: TeleradMonitor-exe, path: dist/TeleradMonitor.exe }

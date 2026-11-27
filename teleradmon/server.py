@@ -1,0 +1,148 @@
+"""Vstavaný HTTP(S) server (stdlib), SPA + REST API. Bez externých závislostí."""
+import json, mimetypes, ssl, threading, time, logging
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
+from http.cookies import SimpleCookie
+from pathlib import Path
+from urllib.parse import urlparse, parse_qs
+from . import db, security, rbac, stats, config, __version__
+
+log = logging.getLogger("teleradmon.web")
+STATIC = Path(__file__).parent / "static"
+COOKIE = "telerad_sid"
+CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; "
+       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+_fails = {}   # ip -> (count, first_ts)  jednoduchý limit pokusov o prihlásenie
+
+class App:
+    def __init__(self, cfg, conn=None):
+        self.cfg = cfg
+        self.conn = conn or db.connect()
+        self.lock = threading.Lock()        # jedno spojenie SQLite zdieľané vláknami
+        self.tls = bool(cfg.get("tls_cert"))
+
+def make_handler(app: App):
+    class H(BaseHTTPRequestHandler):
+        server_version = "TeleradMonitor"
+        sys_version = ""
+        def log_message(self, fmt, *a): log.info("%s %s", self.address_string(), fmt % a)
+
+        # ---- pomocné
+        def _send(self, code, body=b"", ctype="application/json; charset=utf-8", headers=()):
+            if isinstance(body, (dict, list)): body = json.dumps(body, ensure_ascii=False).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Security-Policy", CSP); self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer"); self.send_header("Cache-Control", "no-store")
+            if app.tls: self.send_header("Strict-Transport-Security", "max-age=31536000")
+            for k, v in headers: self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD": self.wfile.write(body)
+
+        def _host_ok(self):
+            h = (self.headers.get("Host") or "").split(":")[0].lower()
+            return h in app.cfg["allowed_hosts"]
+
+        def _user(self):
+            c = SimpleCookie(self.headers.get("Cookie") or "")
+            tok = c[COOKIE].value if COOKIE in c else ""
+            with app.lock:
+                return security.session_user(app.conn, tok), tok
+
+        def _json_body(self):
+            n = int(self.headers.get("Content-Length") or 0)
+            if n > 65536: raise ValueError("príliš veľké")
+            return json.loads(self.rfile.read(n) or b"{}")
+
+        # ---- smerovanie
+        def do_HEAD(self): self.do_GET()
+
+        def do_GET(self):
+            if not self._host_ok(): return self._send(421, {"error": "neplatný názov servera"})
+            u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
+            if u.path == "/api/health": return self._send(200, {"ok": True, "version": __version__})
+            if u.path.startswith("/api/"):
+                user, _ = self._user()
+                if not user: return self._send(401, {"error": "neprihlásený"})
+                return self._api_get(user, u.path, q)
+            return self._static(u.path)
+
+        def do_POST(self):
+            if not self._host_ok(): return self._send(421, {"error": "neplatný názov servera"})
+            if self.headers.get("X-Requested-With") != "telerad":      # ochrana pred CSRF (spolu so SameSite=Strict)
+                return self._send(403, {"error": "chýba hlavička"})
+            u = urlparse(self.path)
+            try: body = self._json_body()
+            except Exception: return self._send(400, {"error": "neplatné JSON"})
+            if u.path == "/api/login": return self._login(body)
+            user, tok = self._user()
+            if not user: return self._send(401, {"error": "neprihlásený"})
+            if u.path == "/api/logout":
+                with app.lock: security.end_session(app.conn, tok)
+                return self._send(200, {"ok": True}, headers=[("Set-Cookie", f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")])
+            return self._send(404, {"error": "nenájdené"})
+
+        def _login(self, b):
+            ip = self.client_address[0]; n, t0 = _fails.get(ip, (0, time.time()))
+            if time.time() - t0 > 600: n, t0 = 0, time.time()
+            if n >= 10: return self._send(429, {"error": "príliš veľa pokusov, skúste neskôr"})
+            with app.lock:
+                r = app.conn.execute("SELECT * FROM users WHERE username=? AND active=1", (str(b.get("username", "")),)).fetchone()
+                ok = bool(r) and security.verify_password(str(b.get("password", "")), r["pass_hash"])
+                if not ok:
+                    _fails[ip] = (n + 1, t0)
+                    return self._send(401, {"error": "nesprávne meno alebo heslo"})
+                _fails.pop(ip, None)
+                tok = security.new_session(app.conn, r["id"], app.cfg["session_hours"])
+            ck = f"{COOKIE}={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age={app.cfg['session_hours']*3600}" + ("; Secure" if app.tls else "")
+            return self._send(200, self._me(r), headers=[("Set-Cookie", ck)])
+
+        def _me(self, u):
+            c = rbac.caps(u["role"])
+            with app.lock:
+                ids = rbac.allowed_instance_ids(app.conn, u)
+                pend = app.conn.execute("SELECT COUNT(*) FROM unmatched WHERE resolved=0").fetchone()[0] if c["settings"] else 0
+            return {"username": u["username"], "display": u["display"], "role": u["role"], "caps": c,
+                    "service_count": len(ids), "unmatched": pend, "version": __version__}
+
+        def _api_get(self, user, path, q):
+            c = rbac.caps(user["role"])
+            if path == "/api/me": return self._send(200, self._me(user))
+            if path == "/api/overview":
+                try:
+                    with app.lock:
+                        d = stats.overview(app.conn, user, q.get("period", "today"), q.get("system", "ALL"),
+                                           q.get("compare") == "1", q.get("from"), q.get("to"), app.cfg["timezone"])
+                except ValueError as e:
+                    return self._send(400, {"error": str(e)})
+                return self._send(200, d)
+            if path.startswith("/api/instances/") and path.endswith("/events"):
+                try: iid = int(path.split("/")[3])
+                except ValueError: return self._send(404, {"error": "nenájdené"})
+                with app.lock: ev = stats.instance_events(app.conn, user, iid, q.get("day"), q.get("direction"))
+                return self._send(404 if ev is None else 200, {"error": "nenájdené"} if ev is None else ev)
+            if path == "/api/unmatched":
+                if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                with app.lock:
+                    rows = [dict(r) for r in app.conn.execute(
+                        "SELECT u.id, u.reason, u.created_at, r.subject, r.received_at FROM unmatched u JOIN raw_mails r ON r.id=u.raw_id "
+                        "WHERE u.resolved=0 ORDER BY u.id DESC LIMIT 200")]
+                return self._send(200, rows)
+            return self._send(404, {"error": "nenájdené"})
+
+        def _static(self, path):
+            rel = "index.html" if path in ("/", "") else path.lstrip("/")
+            f = (STATIC / rel).resolve()
+            if STATIC.resolve() not in f.parents or not f.is_file():
+                f = STATIC / "index.html"          # SPA fallback (hash routing)
+            ctype = mimetypes.guess_type(str(f))[0] or "application/octet-stream"
+            if ctype.startswith("text/") or ctype.endswith("javascript"): ctype += "; charset=utf-8"
+            self._send(200, f.read_bytes(), ctype)
+    return H
+
+def serve(app: App):
+    srv = ThreadingHTTPServer((app.cfg["bind"], app.cfg["port"]), make_handler(app))
+    if app.tls:
+        ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+        ctx.load_cert_chain(app.cfg["tls_cert"], app.cfg["tls_key"])
+        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+    return srv

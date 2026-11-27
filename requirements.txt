@@ -1,0 +1,4 @@
+pyinstaller>=6.0
+pywin32>=306; sys_platform == "win32"
+keyring>=25.0
+pytest>=8.0

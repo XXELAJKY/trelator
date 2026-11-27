@@ -1,0 +1,70 @@
+{
+  "EPACS": [
+    {
+      "name": "Alfa Praha",
+      "aliases": [
+        "alfa.test",
+        "Alfa Praha"
+      ]
+    },
+    {
+      "name": "Beta Centrum",
+      "aliases": [
+        "beta.test",
+        "Beta Centrum"
+      ]
+    },
+    {
+      "name": "Example Group",
+      "aliases": [
+        "example-group.test",
+        "Example Group"
+      ]
+    }
+  ],
+  "T3C": [
+    {
+      "name": "Gama",
+      "aliases": [
+        "Gama"
+      ]
+    },
+    {
+      "name": "Gama PET/CT",
+      "aliases": [
+        "Gama PET/CT"
+      ]
+    },
+    {
+      "name": "Delta Kramáre",
+      "aliases": [
+        "Delta Kramáre"
+      ]
+    },
+    {
+      "name": "Epsilon Mesto",
+      "aliases": [
+        "Epsilon Mesto"
+      ]
+    },
+    {
+      "name": "Beta Centrum",
+      "aliases": [
+        "Beta Centrum"
+      ]
+    },
+    {
+      "name": "Zeta Mesto",
+      "aliases": [
+        "Zeta Mesto"
+      ]
+    },
+    {
+      "name": "Zeta Mesto – MR Okres",
+      "aliases": [
+        "Zeta Mesto MR Okres",
+        "MR Okres"
+      ]
+    }
+  ]
+}

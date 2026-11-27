@@ -1,0 +1,12 @@
+.venv/
+data/
+build/
+dist/
+__pycache__/
+*.spec
+.pytest_cache/
+workplaces.json
+workplaces.*.json
+!workplaces.example.json
+vzorky/
+*.eml
