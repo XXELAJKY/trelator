@@ -38,8 +38,9 @@ function login() {
   const err = h("div", { class: "err" }), u = h("input", { class: "inp", autocomplete: "username" }), p = h("input", { class: "inp", type: "password", autocomplete: "current-password" });
   const go = async () => { try { S.me = await api("/api/login", { method: "POST", body: JSON.stringify({ username: u.value, password: p.value }) }); await loadOv(); render(); } catch (e) { err.textContent = e.message; } };
   p.addEventListener("keydown", (e) => e.key === "Enter" && go());
-  return h("div", { class: "card login" }, h("div", { class: "brand" }, h("div", {}, h("b", { style: { color: "#0e2a47", fontSize: "16px" } }, "Via.Imagia"), h("span", { class: "muted" }, "Teleradiológia Monitor"))),
-    h("label", {}, "Meno", u), h("label", {}, "Heslo", p), err, h("button", { class: "btn pri", on: { click: go } }, "Prihlásiť sa"));
+  return h("div", { class: "login-wrap" },
+    h("div", { class: "login-head" }, h("div", { class: "login-ico" }, logo()), h("h1", {}, "Telerádiológia Monitor")),
+    h("div", { class: "card login" }, h("label", {}, "Meno", u), h("label", {}, "Heslo", p), err, h("button", { class: "btn pri", on: { click: go } }, "Prihlásiť sa")));
 }
 
 async function loadOv() {
