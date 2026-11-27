@@ -111,3 +111,36 @@ function adminUsers() {
       h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Meno", "Zobrazované meno", "Rola", "Pracoviská", "Heslo", "Stav", "Akcie"].map((x) => h("th", {}, x)))), h("tbody", {}, users.map(rowFor)))))];
   });
 }
+
+/* ---------------------------------------------------------------- Nezaradené e-maily */
+function adminUnmatched() {
+  return selfRefreshing(async (reload) => {
+    const [rows, inst] = await Promise.all([api("/api/unmatched"), api("/api/admin/instances")]);
+    const own = inst.filter((i) => i.own && i.active);
+    const msg = h("div", { class: "err" }), info = h("div", { class: "cs" });
+    const refreshBadge = async () => { try { S.me = await api("/api/me"); render(); } catch (e) { /* ignorovať */ } };
+    const done = (res) => { info.textContent = "Spracované: " + res.event + " nových udalostí, " + res.unmatched + " zostáva nezaradených."; };
+    const run = async (path, body) => {
+      try { const r = await api(path, { method: "POST", body: JSON.stringify(body) }); await reload(); await refreshBadge(); return r; }
+      catch (e) { msg.textContent = e.message; }
+    };
+
+    const rowFor = (u) => {
+      const alias = h("input", { class: "inp", placeholder: "Alias (text z e-mailu)", value: u.suggest[0] || "" });
+      const pick = u.suggest.length > 1 ? h("select", { class: "inp", on: { change: (e) => { alias.value = e.target.value; } } }, u.suggest.map((x) => h("option", { value: x }, x))) : null;
+      const ws = h("select", { class: "inp" }, own.filter((i) => i.type === u.type).map((i) => h("option", { value: i.id }, i.name)));
+      const go = async () => { const r = await run("/api/admin/unmatched/assign", { instance_id: Number(ws.value), alias: alias.value }); if (r) { /* tabuľka sa prekreslila */ } };
+      return h("tr", {},
+        h("td", { class: "mono" }, u.received_at.slice(0, 16).replace("T", " ")),
+        h("td", {}, h("span", { class: "badge b-info" }, u.type), " ", u.subject),
+        h("td", {}, h("span", { class: "badge b-yellow" }, u.reason)),
+        h("td", {}, !u.suggest.length ? h("span", { class: "muted" }, "Z e-mailu sa nedá vyčítať pracovisko ani protistrana – priradiť sa nedá (zahoďte, alebo upravte parser).") : own.some((i) => i.type === u.type) ? h("div", { class: "form-row tight" }, pick, alias, ws, h("button", { class: "btn pri", on: { click: go } }, "Priradiť")) : h("span", { class: "muted" }, "najprv pridajte pracovisko")),
+        h("td", {}, h("button", { class: "btn", title: "Zahodiť bez zaradenia", on: { click: () => run("/api/admin/unmatched/dismiss", { id: u.id }) } }, "Zahodiť")));
+    };
+    const again = h("button", { class: "btn", on: { click: async () => { const r = await run("/api/admin/unmatched/reprocess", {}); if (r) done(r); } } }, "Znova spracovať všetky");
+    return [h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Nezaradené e-maily"),
+      h("div", { class: "cs" }, "Vyberte pracovisko a alias (text, ktorý sa v e-maile nachádza). Po priradení sa všetky čakajúce e-maily spracujú znova."), info), again),
+      msg, h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Prijaté", "Predmet", "Dôvod", "Priradiť k pracovisku", ""].map((x) => h("th", {}, x)))),
+        h("tbody", {}, rows.length ? rows.map(rowFor) : h("tr", {}, h("td", { colspan: 5, class: "empty" }, "Nič na zaradenie."))))))];
+  });
+}

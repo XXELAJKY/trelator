@@ -226,3 +226,22 @@ def test_web_admin_rbac(web):
     assert call(web, "/api/admin/alias/add", {"instance_id": r["id"], "alias": "web.test"}, ja)[0] == 409
     assert call(web, "/api/admin/user/save", {"username": "novy", "password": "x"}, ja)[0] == 400
     assert any(u["username"] == "admin" for u in call(web, "/api/admin/users", jar=ja)[1])
+
+
+def test_unmatched_assign_alias_reprocesses(conn):
+    m = mail("ePACS notifikace", ep(uid="7.7", sender="neznama.test - Neznama nemocnica", receiver="cudzia-a.test - Cudzia A"), "um1", frm=EPF)
+    assert ingest.ingest(conn, m) == "unmatched"
+    ingest.ingest(conn, mail(SUB.format("odoslaná pre"), T3, "um2"))                       # normálny e-mail nie je dotknutý
+    lst = admin.list_unmatched(conn)
+    assert len(lst) == 1 and lst[0]["type"] == "EPACS" and "neznama.test - Neznama nemocnica" in lst[0]["suggest"]
+    new = admin.save_instance(conn, {"type": "EPACS", "name": "Neznama"})
+    res = admin.assign_unmatched(conn, new, "neznama.test", "Europe/Bratislava")
+    assert res["event"] == 1 and admin.list_unmatched(conn) == []
+    assert ("ePACS Neznama", "SENT") in evs(conn)
+    # opakované spracovanie nič nezduplikuje
+    assert ingest.reprocess_unmatched(conn) == {"event": 0, "ignored": 0, "unmatched": 0, "duplicate": 0}
+    # zahodenie
+    ingest.ingest(conn, mail("ePACS notifikace", ep(uid="8.8", sender="x.test - X", receiver="y.test - Y"), "um3", frm=EPF))
+    uid = admin.list_unmatched(conn)[0]["id"]; admin.dismiss_unmatched(conn, uid)
+    assert admin.list_unmatched(conn) == []
+    with pytest.raises(admin.AdminError): admin.dismiss_unmatched(conn, uid)

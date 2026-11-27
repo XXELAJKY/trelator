@@ -106,13 +106,6 @@ function detail() {
       h("div", {}, toolbar([["", "Všetky"], ["SENT", "Odoslané"], ["RECV", "Prijaté"]], S.dir, (v) => { S.dir = v; render(); }))), box));
 }
 
-function unmatched() {
-  const box = h("div", { class: "empty" }, "Načítavam…");
-  api("/api/unmatched").then((rows) => box.replaceWith(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Prijaté", "Predmet", "Dôvod"].map((x) => h("th", {}, x)))),
-    h("tbody", {}, rows.length ? rows.map((u) => h("tr", {}, h("td", { class: "mono" }, u.received_at.slice(0, 16).replace("T", " ")), h("td", {}, u.subject), h("td", {}, h("span", { class: "badge b-yellow" }, u.reason)))) : h("tr", {}, h("td", { colspan: 3, class: "empty" }, "Nič na zaradenie."))))))).catch((e) => { box.textContent = e.message; });
-  return h("div", { class: "content" }, h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Nezaradené e-maily"), h("div", { class: "cs" }, "Priraďovanie aliasov v UI bude doplnené v ďalšej etape."))), box));
-}
-
 const NAV = [["overview", "Prehľad & Štatistiky", () => true], ["unmatched", "Nezaradené", (m) => m.caps.settings], ["workplaces", "Pracoviská & Aliasy", (m) => m.caps.settings],
   ["parser", "Testovací parser", () => true], ["users", "Používatelia & Roly", (m) => m.caps.users], ["api", "API & RSS", (m) => m.caps.api || m.caps.rss], ["settings", "Nastavenia", (m) => m.caps.settings]];
 const TITLES = Object.fromEntries(NAV.map((n) => [n[0], n[1]])); TITLES.detail = "Prehľad & Štatistiky";
@@ -123,7 +116,7 @@ function render(keepFocus) {
   if (!S.me) { root.append(login()); return; }
   const cur = S.route === "detail" ? "overview" : S.route;
   let view;
-  if (S.route === "overview") view = overview(); else if (S.route === "detail") view = detail(); else if (S.route === "unmatched") view = unmatched();
+  if (S.route === "overview") view = overview(); else if (S.route === "detail") view = detail(); else if (S.route === "unmatched") view = adminUnmatched();
   else if (S.route === "workplaces") view = adminWorkplaces(); else if (S.route === "users") view = adminUsers();
   else view = h("div", { class: "content" }, h("div", { class: "card empty" }, "Táto obrazovka sa pripravuje v ďalšej etape."));
   root.append(h("div", { class: "app" },

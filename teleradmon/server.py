@@ -4,7 +4,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-from . import db, security, rbac, stats, config, admin, __version__
+from . import db, security, rbac, stats, config, admin, ingest, __version__
 
 log = logging.getLogger("teleradmon.web")
 STATIC = Path(__file__).parent / "static"
@@ -92,6 +92,9 @@ def make_handler(app: App):
                     elif path == "/api/admin/instance/delete": admin.delete_instance(app.conn, int(b.get("id"))); r = {"ok": True}
                     elif path == "/api/admin/alias/add": r = {"id": admin.add_alias(app.conn, b.get("instance_id"), b.get("alias"))}
                     elif path == "/api/admin/alias/remove": admin.remove_alias(app.conn, b.get("id")); r = {"ok": True}
+                    elif path == "/api/admin/unmatched/assign": r = admin.assign_unmatched(app.conn, b.get("instance_id"), b.get("alias"), app.cfg["timezone"])
+                    elif path == "/api/admin/unmatched/reprocess": r = ingest.reprocess_unmatched(app.conn, app.cfg["timezone"])
+                    elif path == "/api/admin/unmatched/dismiss": admin.dismiss_unmatched(app.conn, b.get("id")); r = {"ok": True}
                     elif path == "/api/admin/user/save": r = {"id": admin.save_user(app.conn, b, user["id"])}
                     else: return self._send(404, {"error": "nenájdené"})
                 log.info("admin %s: %s", user["username"], path)
@@ -148,11 +151,7 @@ def make_handler(app: App):
                 with app.lock: return self._send(200, admin.list_users(app.conn))
             if path == "/api/unmatched":
                 if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
-                with app.lock:
-                    rows = [dict(r) for r in app.conn.execute(
-                        "SELECT u.id, u.reason, u.created_at, r.subject, r.received_at FROM unmatched u JOIN raw_mails r ON r.id=u.raw_id "
-                        "WHERE u.resolved=0 ORDER BY u.id DESC LIMIT 200")]
-                return self._send(200, rows)
+                with app.lock: return self._send(200, admin.list_unmatched(app.conn))
             return self._send(404, {"error": "nenájdené"})
 
         def _static(self, path):

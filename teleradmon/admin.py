@@ -1,7 +1,7 @@
 """Správa pracovísk, aliasov a používateľov (Admin UI). Čisté funkcie nad spojením SQLite, vynucujú pravidlá na serveri."""
 import re
 from datetime import date
-from . import security, rbac, ingest
+from . import security, rbac, ingest, parsers
 
 PREFIX = {"EPACS": "ePACS ", "T3C": "T3C "}
 
@@ -176,3 +176,35 @@ def save_user(conn, d, actor_id):
         conn.execute("INSERT INTO user_services(user_id,instance_id) VALUES(?,?)", (uid, s))
     conn.commit()
     return uid
+
+
+# ---------------------------------------------------------------- nezaradené e-maily
+def list_unmatched(conn):
+    out = []
+    for r in conn.execute("SELECT u.id, u.reason, u.created_at, r.subject, r.body, r.received_at FROM unmatched u "
+                          "JOIN raw_mails r ON r.id=u.raw_id WHERE u.resolved=0 ORDER BY u.id DESC LIMIT 200"):
+        kind, suggest = "EPACS", []
+        msg = {"subject": r["subject"] or "", "body": r["body"] or "", "from": ""}
+        try:
+            kind = parsers.detect_kind(msg)
+            p = parsers.parse(kind, msg["subject"], msg["body"])
+            cands = [p.get("institution")] if kind == "T3C" else [p.get("receiver"), p.get("sender")]
+            suggest = [str(c).strip() for c in cands if c and str(c).strip()]
+        except Exception:
+            pass
+        out.append({"id": r["id"], "reason": r["reason"], "created_at": r["created_at"], "subject": r["subject"],
+                    "received_at": r["received_at"], "type": kind, "suggest": suggest})
+    return out
+
+
+def dismiss_unmatched(conn, uid):
+    cur = conn.execute("UPDATE unmatched SET resolved=1 WHERE id=? AND resolved=0", (int(uid),))
+    if not cur.rowcount:
+        raise AdminError("Záznam neexistuje", 404)
+    conn.commit()
+
+
+def assign_unmatched(conn, instance_id, alias, tz):
+    """Pridá alias k nášmu pracovisku a znova spracuje všetky nezaradené e-maily."""
+    add_alias(conn, instance_id, alias)
+    return ingest.reprocess_unmatched(conn, tz)

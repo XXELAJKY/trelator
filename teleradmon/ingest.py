@@ -47,6 +47,11 @@ def ingest(conn, raw: bytes, tz: str = "Europe/Bratislava", mailbox_instance_id=
     raw_id = conn.execute("INSERT INTO raw_mails(instance_id,message_id,sha256,received_at,subject,body,status) VALUES(?,?,?,?,?,?,?)",
                           (mailbox_instance_id, msg["message_id"], sha, received.isoformat(), msg["subject"], msg["body"], "new")).lastrowid
 
+    return _process(conn, raw_id, sha, msg, received, tz)
+
+
+def _process(conn, raw_id, sha, msg, received, tz):
+    """Rozpozná e-mail a zapíše udalosti; vráti 'event' / 'ignored' / 'unmatched' / 'duplicate'."""
     def finish(status, reason=None):
         conn.execute("UPDATE raw_mails SET status=? WHERE id=?", (status, raw_id))
         if status == "unmatched":
@@ -96,3 +101,19 @@ def ingest(conn, raw: bytes, tz: str = "Europe/Bratislava", mailbox_instance_id=
         n += 1
     conn.execute("UPDATE raw_mails SET instance_id=? WHERE id=?", (plan[0][0], raw_id))
     return finish("ok" if n else "duplicate") and ("event" if n else "duplicate")
+
+
+def reprocess_unmatched(conn, tz: str = "Europe/Bratislava") -> dict:
+    """Znova spracuje všetky nezaradené e-maily (po pridaní aliasu). Vráti počty výsledkov."""
+    out = {"event": 0, "ignored": 0, "unmatched": 0, "duplicate": 0}
+    rows = conn.execute("SELECT u.id AS uid, r.* FROM unmatched u JOIN raw_mails r ON r.id=u.raw_id WHERE u.resolved=0 ORDER BY u.id").fetchall()
+    for r in rows:
+        try:
+            received = datetime.fromisoformat(r["received_at"])
+        except ValueError:
+            received = datetime.now(timezone.utc)
+        conn.execute("DELETE FROM unmatched WHERE id=?", (r["uid"],))
+        msg = {"subject": r["subject"] or "", "body": r["body"] or "", "from": "", "message_id": r["message_id"], "date": received}
+        res = _process(conn, r["id"], r["sha256"], msg, received, tz)
+        out[res if res in out else "event"] += 1
+    return out
