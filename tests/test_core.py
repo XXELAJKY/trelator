@@ -169,3 +169,60 @@ def test_event_detail_has_counterpart(conn):
     u = {"id": 0, "role": "admin"}
     rows = stats.instance_events(conn, u, iid(conn, "ePACS Example Group"))
     assert rows and "Cudzia nemocnica A" in rows[0]["counterpart"]
+
+
+# ---- Admin: pracoviská, aliasy, používatelia
+from teleradmon import admin
+
+def test_admin_instances_and_aliases(conn):
+    new = admin.save_instance(conn, {"type": "T3C", "name": "Nove Mesto", "since": "2026-10-01"})
+    assert conn.execute("SELECT name, own FROM instances WHERE id=?", (new,)).fetchone()[:] == ("T3C Nove Mesto", 1)
+    with pytest.raises(admin.AdminError): admin.save_instance(conn, {"type": "T3C", "name": "nove mesto"})          # duplicita (bez ohľadu na veľkosť)
+    with pytest.raises(admin.AdminError): admin.save_instance(conn, {"type": "T3C", "name": "X", "since": "zle"})
+    a = admin.add_alias(conn, new, "Nové Mesto")
+    with pytest.raises(admin.AdminError) as ei: admin.add_alias(conn, iid(conn, "T3C Gama"), "nove  mesto")        # rovnaký normalizovaný alias
+    assert ei.value.code == 409
+    # nový alias sa hneď použije pri spracovaní
+    assert ingest.ingest(conn, mail("T3C: Štúdia J***/27.11.2026 odoslaná pre Nové Mesto, s.r.o.", T3, "nm1")) == "event"
+    assert evs(conn) == [("T3C Nove Mesto", "SENT")]
+    conn.execute("DELETE FROM events"); conn.commit()
+    admin.remove_alias(conn, a)
+    with pytest.raises(admin.AdminError): admin.remove_alias(conn, a)
+    admin.delete_instance(conn, new)
+    foreign = iid(conn, FE)
+    with pytest.raises(admin.AdminError): admin.delete_instance(conn, foreign)
+    with pytest.raises(admin.AdminError): admin.add_alias(conn, foreign, "cokolvek")
+    admin.save_instance(conn, {"id": foreign, "name": "hack", "since": "2025-01-01"})                              # cudzie: meno sa nezmení
+    assert conn.execute("SELECT name FROM instances WHERE id=?", (foreign,)).fetchone()[0] == FE
+    ingest.ingest(conn, mail("ePACS notifikace", ep(), 5, frm=EPF))
+    with pytest.raises(admin.AdminError) as ei: admin.delete_instance(conn, iid(conn, LIB))                       # má históriu
+    assert ei.value.code == 409
+    assert any(i["name"] == LIB and i["events"] == 1 and i["aliases"] for i in admin.list_instances(conn))
+
+def test_admin_users_rules(conn):
+    adm = admin.save_user(conn, {"username": "boss", "password": "dlhe-heslo-1", "role": "admin"}, 0)
+    with pytest.raises(admin.AdminError): admin.save_user(conn, {"username": "x", "password": "kratke", "role": "admin"}, adm)
+    with pytest.raises(admin.AdminError): admin.save_user(conn, {"username": "boss", "password": "dlhe-heslo-1", "role": "ekonom"}, adm)   # duplicita
+    with pytest.raises(admin.AdminError) as ei: admin.save_user(conn, {"id": adm, "role": "ekonom"}, 0)                                  # posledný admin
+    assert ei.value.code == 409
+    with pytest.raises(admin.AdminError): admin.save_user(conn, {"id": adm, "role": "admin", "active": False}, adm)                      # sám seba
+    rec = admin.save_user(conn, {"username": "rec1", "password": "dlhe-heslo-2", "role": "recepcia", "services": [iid(conn, VIV)]}, adm)
+    assert [u["services"] for u in admin.list_users(conn) if u["id"] == rec] == [[iid(conn, VIV)]]
+    with pytest.raises(admin.AdminError): admin.save_user(conn, {"username": "rec2", "password": "dlhe-heslo-3", "role": "recepcia", "services": [iid(conn, FE)]}, adm)  # cudzie nie
+    tok = security.new_session(conn, rec, 1); assert security.session_user(conn, tok)
+    admin.save_user(conn, {"id": rec, "role": "ekonom", "password": "nove-heslo-99"}, adm)
+    assert security.session_user(conn, tok) is None                                                       # zmena hesla ukončí relácie
+    r = conn.execute("SELECT * FROM users WHERE id=?", (rec,)).fetchone()
+    assert security.verify_password("nove-heslo-99", r["pass_hash"]) and not conn.execute("SELECT 1 FROM user_services WHERE user_id=?", (rec,)).fetchone()
+
+def test_web_admin_rbac(web):
+    jar = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "marketing", "password": "marketing"}, jar)
+    assert call(web, "/api/admin/instances", jar=jar)[0] == 403 and call(web, "/api/admin/users", jar=jar)[0] == 403
+    assert call(web, "/api/admin/instance/save", {"type": "T3C", "name": "X"}, jar)[0] == 403
+    ja = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "admin", "password": "admin"}, ja)
+    st, lst, _ = call(web, "/api/admin/instances", jar=ja); assert st == 200 and any(not i["own"] for i in lst)
+    st, r, _ = call(web, "/api/admin/instance/save", {"type": "EPACS", "name": "Web Test"}, ja); assert st == 200
+    assert call(web, "/api/admin/alias/add", {"instance_id": r["id"], "alias": "web.test"}, ja)[0] == 200
+    assert call(web, "/api/admin/alias/add", {"instance_id": r["id"], "alias": "web.test"}, ja)[0] == 409
+    assert call(web, "/api/admin/user/save", {"username": "novy", "password": "x"}, ja)[0] == 400
+    assert any(u["username"] == "admin" for u in call(web, "/api/admin/users", jar=ja)[1])

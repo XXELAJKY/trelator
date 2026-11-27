@@ -4,7 +4,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-from . import db, security, rbac, stats, config, __version__
+from . import db, security, rbac, stats, config, admin, __version__
 
 log = logging.getLogger("teleradmon.web")
 STATIC = Path(__file__).parent / "static"
@@ -79,7 +79,27 @@ def make_handler(app: App):
             if u.path == "/api/logout":
                 with app.lock: security.end_session(app.conn, tok)
                 return self._send(200, {"ok": True}, headers=[("Set-Cookie", f"{COOKIE}=; Path=/; Max-Age=0; HttpOnly; SameSite=Strict")])
+            if u.path.startswith("/api/admin/"): return self._admin_post(user, u.path, body)
             return self._send(404, {"error": "nenájdené"})
+
+        def _admin_post(self, user, path, b):
+            c = rbac.caps(user["role"])
+            need = "users" if path.startswith("/api/admin/user/") else "settings"
+            if not c[need]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+            try:
+                with app.lock:
+                    if path == "/api/admin/instance/save": r = {"id": admin.save_instance(app.conn, b)}
+                    elif path == "/api/admin/instance/delete": admin.delete_instance(app.conn, int(b.get("id"))); r = {"ok": True}
+                    elif path == "/api/admin/alias/add": r = {"id": admin.add_alias(app.conn, b.get("instance_id"), b.get("alias"))}
+                    elif path == "/api/admin/alias/remove": admin.remove_alias(app.conn, b.get("id")); r = {"ok": True}
+                    elif path == "/api/admin/user/save": r = {"id": admin.save_user(app.conn, b, user["id"])}
+                    else: return self._send(404, {"error": "nenájdené"})
+                log.info("admin %s: %s", user["username"], path)
+                return self._send(200, r)
+            except admin.AdminError as e:
+                return self._send(e.code, {"error": e.msg})
+            except (TypeError, ValueError):
+                return self._send(400, {"error": "neplatné údaje"})
 
         def _login(self, b):
             ip = self.client_address[0]; n, t0 = _fails.get(ip, (0, time.time()))
@@ -120,6 +140,12 @@ def make_handler(app: App):
                 except ValueError: return self._send(404, {"error": "nenájdené"})
                 with app.lock: ev = stats.instance_events(app.conn, user, iid, q.get("day"), q.get("direction"))
                 return self._send(404 if ev is None else 200, {"error": "nenájdené"} if ev is None else ev)
+            if path == "/api/admin/instances":
+                if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                with app.lock: return self._send(200, admin.list_instances(app.conn))
+            if path == "/api/admin/users":
+                if not c["users"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                with app.lock: return self._send(200, admin.list_users(app.conn))
             if path == "/api/unmatched":
                 if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock:
