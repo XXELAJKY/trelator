@@ -68,7 +68,7 @@ def ingest(conn, raw: bytes, tz: str = "Europe/Bratislava", mailbox_instance_id=
         iid, amb = _resolve_own(p["institution"], _own_aliases(conn, "T3C"))
         if amb:
             return finish("unmatched", f"Inštitúcia '{p['institution']}' zodpovedá viacerým pracoviskám")
-        plan.append((iid or _foreign_id(conn, "T3C"), direction, p["institution"]))
+        plan.append((iid or _foreign_id(conn, "T3C"), direction, None if iid else p["institution"]))  # pri nasom pracovisku je institucia to iste pracovisko
     else:
         al = _own_aliases(conn, "EPACS")
         s_id, s_amb = _resolve_own(p["sender"], al); r_id, r_amb = _resolve_own(p["receiver"], al)

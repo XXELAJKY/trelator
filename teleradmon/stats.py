@@ -127,6 +127,6 @@ def instance_events(conn, user, instance_id, day=None, direction=None, limit=200
         mods = [r[0] for r in conn.execute("SELECT modality FROM event_modalities WHERE event_id=?", (e["id"],))]
         out.append({"id": e["id"], "notified_at": e["notified_at"], "direction": e["direction"], "modalities": mods,
                     "patient_name": e["patient_name"], "patient_rc": rbac.present_rc(user["role"], e["patient_rc"]),
-                    "study_time": e["study_time"], "description": e["description"], "series": e["series"],
+                    "study_time": e["study_time"], "counterpart": e["counterpart"], "description": e["description"], "series": e["series"],
                     "images": e["images"], "error": e["error"]})
     return out

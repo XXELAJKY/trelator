@@ -95,10 +95,10 @@ function detail() {
   const r = S.inst, box = h("div", { class: "empty" }, "Načítavam…");
   const q = new URLSearchParams({ direction: S.dir, day: S.day });
   api(`/api/instances/${r.id}/events?` + q).then((ev) => {
-    box.replaceWith(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Čas notifikácie", "Smer", "Modality", "Pacient", "Popis / Čas štúdie", "Série / Snímky", "Stav"].map((x) => h("th", {}, x)))),
+    box.replaceWith(h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Čas notifikácie", "Smer", "Modality", "Pacient", "Protistrana (komu / od koho)", "Popis / Čas štúdie", "Série / Snímky", "Stav"].map((x) => h("th", {}, x)))),
       h("tbody", {}, ev.length ? ev.map((e) => h("tr", {}, h("td", { class: "mono" }, e.notified_at.slice(0, 16).replace("T", " ")), h("td", {}, h("span", { class: "badge " + (e.direction === "SENT" ? "b-info" : "b-neutral") }, e.direction)),
-        h("td", {}, e.modalities.join(", ")), h("td", {}, e.patient_name || "–", e.patient_rc ? h("div", { class: "mono muted" }, e.patient_rc) : null), h("td", {}, e.description || "–", h("div", { class: "muted", style: { fontSize: "12px" } }, e.study_time || "")),
-        h("td", { class: "r" }, e.series == null ? "N/A" : e.series + " / " + e.images), h("td", {}, e.error == null ? "N/A" : h("span", { class: "badge " + (e.error ? "b-err" : "b-ok") }, e.error ? "Chyba" : "OK")))) : h("tr", {}, h("td", { colspan: 7, class: "empty" }, "Žiadne záznamy."))))));
+        h("td", {}, e.modalities.join(", ")), h("td", {}, e.patient_name || "–", e.patient_rc ? h("div", { class: "mono muted" }, e.patient_rc) : null), h("td", {}, e.counterpart || "–"), h("td", {}, e.description || "–", h("div", { class: "muted", style: { fontSize: "12px" } }, e.study_time || "")),
+        h("td", { class: "r" }, e.series == null ? "N/A" : e.series + " / " + e.images), h("td", {}, e.error == null ? "N/A" : h("span", { class: "badge " + (e.error ? "b-err" : "b-ok") }, e.error ? "Chyba" : "OK")))) : h("tr", {}, h("td", { colspan: 8, class: "empty" }, "Žiadne záznamy."))))));
   }).catch((e) => { box.textContent = e.message; });
   return h("div", { class: "content" }, h("div", {}, h("button", { class: "btn", on: { click: () => { S.route = "overview"; render(); } } }, "← Späť na prehľad")),
     h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, r.name), h("div", { class: "cs" }, "Spracované e-maily · rodné číslo: " + (S.me.caps.rc === "full" ? "v plnom znení" : "maskované"))),

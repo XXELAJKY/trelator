@@ -162,3 +162,10 @@ def test_web_rbac(web):
     st, o2, _ = call(web, "/api/overview?period=year", jar=jar2); eid = next(r["id"] for r in o2["rows"] if r["type"] == "EPACS")
     ev = call(web, f"/api/instances/{eid}/events", jar=jar2)[1]
     assert all("*" in (e["patient_rc"] or "*") for e in ev)
+
+
+def test_event_detail_has_counterpart(conn):
+    ingest.ingest(conn, mail("ePACS notifikace", ep(uid="9.9.9", sender="example-group.test - Example Group, a.s.", receiver="cudzia-a.test - Cudzia nemocnica A"), 1, frm=EPF))
+    u = {"id": 0, "role": "admin"}
+    rows = stats.instance_events(conn, u, iid(conn, "ePACS Example Group"))
+    assert rows and "Cudzia nemocnica A" in rows[0]["counterpart"]
