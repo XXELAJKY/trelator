@@ -225,3 +225,38 @@ function adminSettings() {
     return [listCard, addCard, setCard];
   });
 }
+
+/* ---------------------------------------------------------------- Testovací parser */
+const RESULT_LABEL = {
+  event: ["b-ok", "Započíta sa ako udalosť"], duplicate: ["b-neutral", "Duplicita – nezapočíta sa"], ignored: ["b-neutral", "Ignorované (fáza sa nepočíta)"],
+  unmatched: ["b-yellow", "Skončí v Nezaradených"], parse_error: ["b-red", "Nerozpoznané – skončí v Nezaradených"],
+};
+const FIELD_LABEL = { stage: "Fáza", institution: "Inštitúcia", sender: "Odosielateľ", receiver: "Príjemca", patient_name: "Pacient", patient_rc: "Rodné číslo",
+  patient_birth_year: "Rok narodenia", patient_sex: "Pohlavie", study_time: "Čas štúdie", study_uid: "UID štúdie", modalities: "Modality",
+  description: "Popis", series: "Počet sérií", images: "Počet snímok", error: "Chyba prenosu", transfer_start: "Začiatok prenosu", transfer_end: "Koniec prenosu" };
+
+function adminParser() {
+  const subject = h("input", { class: "inp wide", placeholder: "Predmet (voliteľné – ak vkladáte celý e-mail aj s hlavičkami, nechajte prázdne)" });
+  const text = h("textarea", { class: "inp wide mono", rows: 14, placeholder: "Vložte telo e-mailu alebo celý e-mail so zdrojom (Subject: …)" });
+  const out = h("div", {}), msg = h("div", { class: "err" });
+  const run = async () => {
+    msg.textContent = ""; out.replaceChildren();
+    try {
+      const r = await api("/api/admin/parser/test", { method: "POST", body: JSON.stringify({ subject: subject.value, text: text.value }) });
+      const [cls, lbl] = RESULT_LABEL[r.result] || ["b-neutral", r.result];
+      const rows = r.parsed ? Object.entries(r.parsed).filter(([k, v]) => k !== "kind" && v !== null && v !== "" && !(Array.isArray(v) && !v.length))
+        .map(([k, v]) => h("tr", {}, h("td", { class: "muted" }, FIELD_LABEL[k] || k), h("td", {}, Array.isArray(v) ? v.join(", ") : String(v)))) : [];
+      out.replaceChildren(
+        h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Výsledok"),
+          h("div", { class: "cs" }, "Nič sa nezapísalo do databázy – ide len o skúšku."))),
+          h("div", { class: "form-row" }, h("span", { class: "badge b-info" }, r.kind === "T3C" ? "T3C" : "ePACS"), h("span", { class: "badge " + cls }, lbl), r.reason ? h("span", { class: "muted" }, r.reason) : null),
+          r.events.length ? h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Pracovisko", "Smer", "Protistrana"].map((x) => h("th", {}, x)))),
+            h("tbody", {}, r.events.map((e) => h("tr", {}, h("td", {}, e.workplace), h("td", {}, DIR_LABEL[e.direction] || e.direction), h("td", {}, e.counterpart || "–")))))) : null),
+        rows.length ? h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Rozpoznané údaje"))),
+          h("div", { class: "tw" }, h("table", {}, h("tbody", {}, rows)))) : null);
+    } catch (e) { msg.textContent = e.message; }
+  };
+  return h("div", { class: "content" }, h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Testovací parser"),
+    h("div", { class: "cs" }, "Vložte e-mail a uvidíte, ako ho aplikácia rozpozná a ku ktorému pracovisku by ho priradila. Obsahuje osobné údaje, preto je stránka len pre administrátora."))),
+    h("div", { class: "form-row" }, subject), h("div", { class: "form-row" }, text), h("div", { class: "form-row" }, h("button", { class: "btn pri", on: { click: run } }, "Vyskúšať")), msg), out);
+}

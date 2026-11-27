@@ -358,3 +358,50 @@ def save_settings(conn, cfg, d):
         _put_setting(conn, k, v)
         cfg[k] = v
     conn.commit()
+
+
+# ---------------------------------------------------------------- testovací parser (nič sa nezapisuje)
+def _dry_copy(conn):
+    """Kópia len konfigurácie (pracoviská, aliasy, nastavenia) v pamäti – spracovanie na nej nemení ostrú databázu."""
+    from . import db
+    mem = db.connect(":memory:")
+    for t in ("instances", "instance_aliases", "settings"):
+        rows = conn.execute(f"SELECT * FROM {t}").fetchall()
+        if rows:
+            cols = rows[0].keys()
+            mem.executemany(f"INSERT INTO {t}({','.join(cols)}) VALUES({','.join('?' * len(cols))})", [tuple(r) for r in rows])
+    mem.commit()
+    return mem
+
+
+def parser_test(conn, d, tz):
+    text = str(d.get("text") or "")
+    subject = str(d.get("subject") or "").strip()
+    if not text.strip():
+        raise AdminError("Vložte text e-mailu")
+    if len(text) > 200_000:
+        raise AdminError("Text je príliš dlhý")
+    if subject:
+        raw = f"From: test@example.invalid\nSubject: {subject}\nMessage-ID: <parser-test>\nContent-Type: text/plain; charset=utf-8\n\n{text}".encode("utf-8")
+    else:
+        raw = text.replace("\r\n", "\n").encode("utf-8")
+        if not re.search(rb"^Subject:", raw, re.M | re.I):
+            raise AdminError("Chýba predmet – vyplňte pole Predmet alebo vložte celý e-mail aj s hlavičkami (Subject: …)")
+    msg = parsers.read_message(raw)
+    out = {"subject": msg["subject"], "kind": parsers.detect_kind(msg), "parsed": None, "result": None, "reason": None, "events": []}
+    try:
+        p = parsers.parse(out["kind"], msg["subject"], msg["body"])
+        out["parsed"] = {k: (v if not isinstance(v, (list, tuple, set)) else list(v)) for k, v in p.items()}
+    except parsers.ParseError as e:
+        out["result"], out["reason"] = "parse_error", str(e)
+        return out
+    mem = _dry_copy(conn)
+    try:
+        out["result"] = ingest.ingest(mem, raw, tz)
+        u = mem.execute("SELECT reason FROM unmatched ORDER BY id DESC LIMIT 1").fetchone()
+        out["reason"] = u["reason"] if u else None
+        for e in mem.execute("SELECT i.name, e.direction, e.counterpart FROM events e JOIN instances i ON i.id=e.instance_id ORDER BY e.id"):
+            out["events"].append({"workplace": e["name"], "direction": e["direction"], "counterpart": e["counterpart"]})
+    finally:
+        mem.close()
+    return out

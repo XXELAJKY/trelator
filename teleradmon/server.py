@@ -98,6 +98,7 @@ def make_handler(app: App):
                     elif path == "/api/admin/instance/delete": admin.delete_instance(app.conn, int(b.get("id"))); r = {"ok": True}
                     elif path == "/api/admin/alias/add": r = {"id": admin.add_alias(app.conn, b.get("instance_id"), b.get("alias"))}
                     elif path == "/api/admin/alias/remove": admin.remove_alias(app.conn, b.get("id")); r = {"ok": True}
+                    elif path == "/api/admin/parser/test": r = admin.parser_test(app.conn, b, app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/assign": r = admin.assign_unmatched(app.conn, b.get("instance_id"), b.get("alias"), app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/reprocess": r = ingest.reprocess_unmatched(app.conn, app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/dismiss": admin.dismiss_unmatched(app.conn, b.get("id")); r = {"ok": True}

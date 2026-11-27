@@ -335,3 +335,21 @@ def test_web_settings_rbac(web):
     ja = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "admin", "password": "admin"}, ja)
     st, s, _ = call(web, "/api/admin/settings", jar=ja); assert st == 200 and s["general"]["timezone"] and s["stages"]
     assert call(web, "/api/admin/settings/save", {"general": {"timezone": "Mars/X"}}, ja)[0] == 400
+
+
+def test_parser_test_dry_run(conn, web):
+    before = conn.execute("SELECT (SELECT COUNT(*) FROM events)+(SELECT COUNT(*) FROM raw_mails)+(SELECT COUNT(*) FROM unmatched)").fetchone()[0]
+    r = admin.parser_test(conn, {"subject": "T3C: Štúdia J***/27.11.2026 odoslaná pre Gama", "text": T3}, "Europe/Bratislava")
+    assert r["kind"] == "T3C" and r["result"] == "event" and r["events"][0]["workplace"] == "T3C Gama" and r["events"][0]["direction"] == "SENT"
+    r = admin.parser_test(conn, {"subject": "T3C: Štúdia J***/27.11.2026 vytvorená pre Gama", "text": T3}, "Europe/Bratislava")
+    assert r["result"] == "ignored"
+    r = admin.parser_test(conn, {"subject": "ePACS notifikace", "text": ep(sender="neznama.test - X", receiver="y.test - Y")}, "Europe/Bratislava")
+    assert r["result"] == "unmatched" and "ani odosielateľ" in r["reason"]
+    r = admin.parser_test(conn, {"text": "From: a@b.test\nSubject: ePACS notifikace\n\nnic zmysluplne"}, "Europe/Bratislava")
+    assert r["result"] == "parse_error"
+    with pytest.raises(admin.AdminError): admin.parser_test(conn, {"text": "bez predmetu"}, "Europe/Bratislava")
+    with pytest.raises(admin.AdminError): admin.parser_test(conn, {"text": ""}, "Europe/Bratislava")
+    # ostrá databáza sa nezmenila
+    assert before == conn.execute("SELECT (SELECT COUNT(*) FROM events)+(SELECT COUNT(*) FROM raw_mails)+(SELECT COUNT(*) FROM unmatched)").fetchone()[0]
+    jar = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "recepcia", "password": "recepcia"}, jar)
+    assert call(web, "/api/admin/parser/test", {"subject": "x", "text": "y"}, jar)[0] == 403
