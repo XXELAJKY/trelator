@@ -6,7 +6,7 @@ def main():
         try: _s.reconfigure(encoding="utf-8", errors="replace")
         except Exception: pass
     ap = argparse.ArgumentParser(prog="teleradmon")
-    ap.add_argument("cmd", choices=["run", "demo", "create-admin", "init"])
+    ap.add_argument("cmd", nargs="?", default="run", choices=["run", "demo", "create-admin", "init"])
     ap.add_argument("--file"); ap.add_argument("--port", type=int); ap.add_argument("--bind")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
