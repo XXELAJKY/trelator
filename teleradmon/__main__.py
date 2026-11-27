@@ -1,7 +1,10 @@
-import argparse, logging, threading, getpass
+import argparse, logging, sys, threading, getpass
 from . import config, db, server, security, imap_poller, demo
 
 def main():
+    for _s in (sys.stdout, sys.stderr):
+        try: _s.reconfigure(encoding="utf-8", errors="replace")
+        except Exception: pass
     ap = argparse.ArgumentParser(prog="teleradmon")
     ap.add_argument("cmd", choices=["run", "demo", "create-admin", "init"])
     ap.add_argument("--file"); ap.add_argument("--port", type=int); ap.add_argument("--bind")
