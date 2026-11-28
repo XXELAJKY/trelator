@@ -155,6 +155,8 @@ def save_user(conn, d, actor_id):
             raise AdminError("Vlastný účet nemožno vypnúť ani zmeniť mu rolu", 409)
         if u["role"] == "admin" and (role != "admin" or not active) and _admins_left(conn, excluding=uid) < 1:
             raise AdminError("Musí zostať aspoň jeden aktívny administrátor", 409)
+        if u["source"] == "ldap" and role != u["role"]:
+            raise AdminError("Rolu LDAP účtu určuje skupina v adresári, tu sa nemení", 409)
         if u["source"] != "local" and pw:
             raise AdminError("Heslo externého (LDAP) účtu sa tu nemení", 409)
         conn.execute("UPDATE users SET display=?, role=?, active=? WHERE id=?", (display or u["username"], role, active, uid))

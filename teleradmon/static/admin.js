@@ -356,3 +356,58 @@ function adminReport() {
       h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Náhľad"), h("div", { class: "cs" }, "Ako by report vyzeral teraz (podľa včerajších dát)."))), frame)];
   });
 }
+
+/* ---------------------------------------------------------------- LDAP */
+let LDAP_FLASH = "";
+function adminLdap() {
+  return selfRefreshing(async (reload) => {
+    const d = await api("/api/admin/ldap");
+    const c = d.config;
+    const msg = h("div", { class: "err" }), ok = h("div", { class: "okmsg" }, LDAP_FLASH); LDAP_FLASH = "";
+    const en = h("input", { type: "checkbox", checked: c.enabled || null });
+    const url = h("input", { class: "inp wide", value: c.url, placeholder: "ldaps://dc.priklad.local:636" });
+    const stls = h("input", { type: "checkbox", checked: c.starttls || null }), ver = h("input", { type: "checkbox", checked: c.verify_cert || null });
+    const ca = h("input", { class: "inp wide", value: c.ca_file, placeholder: "Cesta k CA certifikátu (voliteľné, napr. C:\\certs\\firma-ca.pem)" });
+    const bind = h("input", { class: "inp wide", value: c.bind_dn, placeholder: "CN=svc-telerad,OU=Servisne,DC=priklad,DC=local", autocomplete: "off" });
+    const pw = h("input", { class: "inp", type: "password", placeholder: c.has_password ? "•••••• (uložené, ponechať prázdne)" : "Heslo servisného účtu", autocomplete: "new-password" });
+    const base = h("input", { class: "inp wide", value: c.base_dn, placeholder: "DC=priklad,DC=local" });
+    const flt = h("input", { class: "inp wide mono", value: c.user_filter }), disp = h("input", { class: "inp", value: c.display_attr }), grp = h("input", { class: "inp", value: c.group_attr });
+    const tmo = h("input", { class: "inp", type: "number", min: 3, max: 60, value: c.timeout });
+    const rows = h("div", {});
+    const addRow = (g = "", r = "marketing") => {
+      const gi = h("input", { class: "inp wide mono", value: g, placeholder: "CN=Telerad-Admin,OU=Skupiny,DC=priklad,DC=local" });
+      const rs = h("select", { class: "inp" }, d.roles.map((x) => h("option", { value: x, selected: x === r || null }, ROLE_LABEL[x])));
+      const row = h("div", { class: "form-row tight" }, gi, rs, h("button", { class: "btn", on: { click: () => row.remove() } }, "Odstrániť"));
+      row._get = () => ({ group: gi.value, role: rs.value }); rows.append(row);
+    };
+    c.group_roles.forEach((m) => addRow(m.group, m.role)); if (!c.group_roles.length) addRow("", "admin");
+    const body = () => ({ enabled: en.checked, url: url.value, starttls: stls.checked, verify_cert: ver.checked, ca_file: ca.value, bind_dn: bind.value, base_dn: base.value,
+      user_filter: flt.value, display_attr: disp.value, group_attr: grp.value, timeout: Number(tmo.value), password: pw.value || undefined,
+      group_roles: [...rows.children].map((r) => r._get()).filter((g) => g.group.trim()) });
+    const say = (t, bad) => { msg.textContent = bad ? t : ""; ok.textContent = bad ? "" : t; };
+    const save = async () => { try { await api("/api/admin/ldap/save", { method: "POST", body: JSON.stringify(body()) }); LDAP_FLASH = "Uložené."; await reload(); } catch (e) { say(e.message, true); } };
+    const tu = h("input", { class: "inp", placeholder: "Používateľ na skúšku", autocomplete: "off" }), tp = h("input", { class: "inp", type: "password", placeholder: "Heslo (voliteľné)", autocomplete: "new-password" });
+    const res = h("div", { class: "muted small" });
+    const test = async () => {
+      res.textContent = "Skúšam…";
+      try {
+        await api("/api/admin/ldap/save", { method: "POST", body: JSON.stringify({ ...body(), enabled: c.enabled }) });
+        const r = await api("/api/admin/ldap/test", { method: "POST", body: JSON.stringify({ username: tu.value, password: tp.value || undefined }) });
+        res.textContent = [r.message, r.dn && "DN: " + r.dn, r.display && "Meno: " + r.display, r.groups != null && "Skupín: " + r.groups, r.role !== undefined && "Rola: " + (r.role ? ROLE_LABEL[r.role] : "žiadna"), r.password].filter(Boolean).join(" · ");
+        res.className = r.ok ? "okmsg" : "err";
+      } catch (e) { res.textContent = e.message; res.className = "err"; }
+    };
+    return [h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Prihlásenie cez LDAP / Active Directory"),
+      h("div", { class: "cs" }, "Voliteľné. Lokálne účty fungujú vždy a nikdy sa neoverujú cez LDAP, takže pri výpadku adresára sa administrátor dostane dnu. Účet sa v aplikácii založí pri prvom úspešnom prihlásení, rola sa berie zo skupiny."))),
+      h("div", { class: "form-row" }, h("label", { class: "inl" }, en, " Zapnúť LDAP prihlásenie")),
+      h("div", { class: "form-row" }, url), h("div", { class: "form-row" }, h("label", { class: "inl" }, stls, " STARTTLS (pri ldap://)"), h("label", { class: "inl" }, ver, " Overovať certifikát servera"), h("label", { class: "inl" }, "Limit (s) ", tmo)), h("div", { class: "form-row" }, ca),
+      h("div", { class: "form-row" }, h("span", { class: "lab" }, "Servisný účet"), bind, pw), h("div", { class: "form-row" }, h("span", { class: "lab" }, "Základ hľadania"), base),
+      h("div", { class: "form-row" }, h("span", { class: "lab" }, "Filter"), flt), h("div", { class: "form-row" }, h("span", { class: "lab" }, "Atribúty"), disp, grp),
+      h("div", { class: "form-row" }, h("span", { class: "lab" }, "Skupina → rola"), h("span", { class: "muted small" }, "Pri viacerých skupinách platí najsilnejšia rola (Admin > Marketing > Ekonóm > Recepcia). Bez zhody sa prihlásenie odmietne.")),
+      h("div", { class: "form-row col" }, rows, h("div", {}, h("button", { class: "btn", on: { click: () => addRow() } }, "Pridať skupinu"))),
+      h("div", { class: "form-row" }, h("button", { class: "btn pri", on: { click: save } }, "Uložiť")), h("div", { class: "form-row col" }, msg, ok)),
+      h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Test spojenia a používateľa"),
+        h("div", { class: "cs" }, "Bez mena overí servisný účet. S menom nájde používateľa, ukáže skupiny a rolu; s heslom overí aj heslo. Nič sa nezapisuje. Pred testom sa uložia vyššie zadané nastavenia."))),
+        h("div", { class: "form-row" }, tu, tp, h("button", { class: "btn", on: { click: test } }, "Vyskúšať")), h("div", { class: "form-row" }, res))];
+  });
+}

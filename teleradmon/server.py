@@ -4,7 +4,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-from . import db, security, rbac, stats, config, admin, ingest, tokens, report, __version__
+from . import db, security, rbac, stats, config, admin, ingest, tokens, report, ldap_auth, __version__
 
 log = logging.getLogger("teleradmon.web")
 STATIC = Path(__file__).parent / "static"
@@ -140,6 +140,8 @@ def make_handler(app: App):
                     elif path == "/api/admin/token/revoke": tokens.revoke(app.conn, b.get("id")); r = {"ok": True}
                     elif path == "/api/admin/report/save": report.save_config(app.conn, b); r = {"ok": True}
                     elif path == "/api/admin/report/send": r = {}
+                    elif path == "/api/admin/ldap/save": ldap_auth.save_config(app.conn, b); r = {"ok": True}
+                    elif path == "/api/admin/ldap/test": r = {}
                     elif path == "/api/admin/parser/test": r = admin.parser_test(app.conn, b, app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/assign": r = admin.assign_unmatched(app.conn, b.get("instance_id"), b.get("alias"), app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/reprocess": r = ingest.reprocess_unmatched(app.conn, app.cfg["timezone"])
@@ -153,6 +155,9 @@ def make_handler(app: App):
                 if r is None:
                     mid = int(b.get("id"))
                     r = _test_mb(mid) if path.endswith("/test") else admin.poll_now(db.connect, app.cfg, mid)
+                if path == "/api/admin/ldap/test":                            # sieť mimo zámku
+                    with app.lock: lcfg = ldap_auth.get_config(app.conn)
+                    r = ldap_auth.test(lcfg, b.get("username"), b.get("password"))
                 if path == "/api/admin/report/send":                       # mimo zámku
                     to = [str(b["to"]).strip()] if b.get("to") else None
                     if to and not report.EMAIL.match(to[0]): raise admin.AdminError("Neplatná e-mailová adresa")
@@ -161,7 +166,7 @@ def make_handler(app: App):
                 return self._send(200, r)
             except (admin.AdminError, tokens.TokenError) as e:
                 return self._send(e.code, {"error": e.msg})
-            except report.ReportError as e:
+            except (report.ReportError, ldap_auth.LdapError) as e:
                 return self._send(502, {"error": str(e)})
             except (TypeError, ValueError):
                 return self._send(400, {"error": "neplatné údaje"})
@@ -170,14 +175,27 @@ def make_handler(app: App):
             ip = self.client_address[0]; n, t0 = _fails.get(ip, (0, time.time()))
             if time.time() - t0 > 600: n, t0 = 0, time.time()
             if n >= 10: return self._send(429, {"error": "príliš veľa pokusov, skúste neskôr"})
+            uname, pw = str(b.get("username", "")), str(b.get("password", ""))
             with app.lock:
-                r = app.conn.execute("SELECT * FROM users WHERE username=? AND active=1", (str(b.get("username", "")),)).fetchone()
-                ok = bool(r) and security.verify_password(str(b.get("password", "")), r["pass_hash"])
-                if not ok:
-                    _fails[ip] = (n + 1, t0)
-                    return self._send(401, {"error": "nesprávne meno alebo heslo"})
-                _fails.pop(ip, None)
-                tok = security.new_session(app.conn, r["id"], app.cfg["session_hours"])
+                r = app.conn.execute("SELECT * FROM users WHERE username=? COLLATE NOCASE", (uname,)).fetchone()
+                lcfg = ldap_auth.get_config(app.conn)
+            ok = False
+            if r is not None and r["source"] == "local":                      # lokálny účet má vždy prednosť, nikdy cez LDAP
+                ok = bool(r["active"]) and security.verify_password(pw, r["pass_hash"])
+            elif lcfg["enabled"] and (r is None or r["source"] == "ldap"):
+                try:
+                    lu = ldap_auth.lookup(lcfg, uname, pw)                      # sieť mimo zámku databázy
+                except ldap_auth.LdapError as e:
+                    log.warning("LDAP nedostupný: %s", e)
+                    return self._send(503, {"error": "overenie cez LDAP je momentálne nedostupné"})
+                if lu:
+                    with app.lock: r = ldap_auth.provision(app.conn, lu)
+                    ok = r is not None
+            if not ok:
+                _fails[ip] = (n + 1, t0)
+                return self._send(401, {"error": "nesprávne meno alebo heslo"})
+            _fails.pop(ip, None)
+            with app.lock: tok = security.new_session(app.conn, r["id"], app.cfg["session_hours"])
             ck = f"{COOKIE}={tok}; Path=/; HttpOnly; SameSite=Strict; Max-Age={app.cfg['session_hours']*3600}" + ("; Secure" if app.tls else "")
             return self._send(200, self._me(r), headers=[("Set-Cookie", ck)])
 
@@ -214,6 +232,9 @@ def make_handler(app: App):
             if path == "/api/admin/settings":
                 if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, admin.get_settings(app.conn, app.cfg))
+            if path == "/api/admin/ldap":
+                if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                with app.lock: return self._send(200, ldap_auth.public(app.conn))
             if path == "/api/admin/report":
                 if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, report.public(app.conn))

@@ -494,3 +494,104 @@ def test_web_report_endpoints(web):
     assert call(web, "/api/admin/report/send", {"to": "zle"}, ja)[0] == 400
     assert call(web, "/api/admin/report/send", {"to": "x@example.test"}, ja)[0] == 502                # SMTP nie je nastavený
     assert call(web, "/api/admin/report/save", {"send_time": "99:99"}, ja)[0] == 400
+
+
+# ---- LDAP (ldap3 MOCK_SYNC – bez skutočného servera)
+from teleradmon import ldap_auth
+from ldap3 import Server, Connection, MOCK_SYNC
+
+@pytest.fixture
+def ldapc(monkeypatch):
+    monkeypatch.setattr(vault, "_backend", {"ldap": "svcpw"})
+    srv = Server("mock")
+    seed = Connection(srv, user="cn=svc,dc=ex,dc=test", password="svcpw", client_strategy=MOCK_SYNC)
+    G = lambda n: f"CN={n},OU=Groups,DC=ex,DC=test"
+    def add(dn, sam, disp, pw, groups=()):
+        seed.strategy.add_entry(dn, {"objectClass": "user", "sAMAccountName": sam, "displayName": disp, "userPassword": pw, "memberOf": list(groups)})
+    seed.strategy.add_entry("cn=svc,dc=ex,dc=test", {"objectClass": "user", "userPassword": "svcpw", "sAMAccountName": "svc"})
+    add("cn=jana,ou=u,dc=ex,dc=test", "jana", "Jana Nová", "jana-pw1", [G("TM-Admins")])
+    add("cn=peter,ou=u,dc=ex,dc=test", "peter", "Peter Mix", "peter-pw1", [G("TM-Marketing"), G("tm-admins")])        # silnejšia rola vyhrá
+    add("cn=karol,ou=u,dc=ex,dc=test", "karol", "Karol Bez", "karol-pw1", [G("Ine")])
+    add("cn=rea,ou=u,dc=ex,dc=test", "rea", "Rea Recepcna", "rea-pw1", [G("TM-Recepcia")])
+    seed.bind()
+    monkeypatch.setattr(ldap_auth, "_factory", lambda cfg, dn, pw: _mock_open(srv, dn, pw))
+    c = db.connect(":memory:"); demo.seed(c, days=5)
+    ldap_auth.save_config(c, {"enabled": True, "url": "ldaps://ldap.example.test", "bind_dn": "cn=svc,dc=ex,dc=test", "base_dn": "dc=ex,dc=test",
+        "group_roles": [{"group": G("TM-Admins"), "role": "admin"}, {"group": G("TM-Marketing"), "role": "marketing"}, {"group": G("TM-Recepcia"), "role": "recepcia"}]})
+    return c
+
+def _mock_open(srv, dn, pw):
+    c = Connection(srv, user=dn, password=pw, client_strategy=MOCK_SYNC, raise_exceptions=True); c.bind(); return c
+
+def test_ldap_config_validation(ldapc):
+    base = {"url": "ldaps://x.example.test", "bind_dn": "cn=a", "base_dn": "dc=a", "group_roles": [{"group": "g", "role": "admin"}], "enabled": True}
+    for bad in ({"url": "http://x"}, {"url": "ldap://x.example.test", "starttls": False}, {"user_filter": "(uid=*)"}, {"user_filter": "(uid={username}"},
+                {"group_roles": [{"group": "g", "role": "root"}]}, {"timeout": 1}, {"display_attr": "bad attr"}, {"group_roles": [], "enabled": True}):
+        with pytest.raises(admin.AdminError): ldap_auth.save_config(ldapc, {**base, **bad})
+    ldap_auth.save_config(ldapc, {"url": "ldap://localhost", "starttls": False})                                  # lokálny test bez TLS je povolený
+    pub = ldap_auth.public(ldapc); assert pub["config"]["has_password"] and "svcpw" not in json.dumps(pub)
+
+def test_ldap_lookup_and_provision(ldapc):
+    cfg = ldap_auth.get_config(ldapc)
+    lu = ldap_auth.lookup(cfg, "jana", "jana-pw1"); assert lu == {"username": "jana", "display": "Jana Nová", "role": "admin"}
+    assert ldap_auth.lookup(cfg, "peter", "peter-pw1")["role"] == "admin"                                         # viac skupín -> najsilnejšia
+    assert ldap_auth.lookup(cfg, "jana", "zle") is None and ldap_auth.lookup(cfg, "nikto", "x") is None
+    assert ldap_auth.lookup(cfg, "karol", "karol-pw1") is None                                                    # bez mapovanej skupiny
+    assert ldap_auth.lookup(cfg, "jana", "") is None and ldap_auth.lookup(cfg, "", "x") is None                  # prázdne heslo = žiaden anonymný bind
+    assert ldap_auth.lookup(cfg, "*", "x") is None and ldap_auth.lookup(cfg, "jana)(sAMAccountName=*", "x") is None  # injekcia do filtra
+    u = ldap_auth.provision(ldapc, lu); assert u["source"] == "ldap" and u["role"] == "admin" and u["pass_hash"] == "!"
+    assert not security.verify_password("!", u["pass_hash"]) and not security.verify_password("", u["pass_hash"])
+    # druhé prihlásenie aktualizuje rolu, vypnutý účet sa neobnoví
+    ldapc.execute("UPDATE users SET active=0 WHERE id=?", (u["id"],)); ldapc.commit()
+    assert ldap_auth.provision(ldapc, lu) is None
+    # lokálny účet rovnakého mena sa nikdy neprepíše
+    security.create_user(ldapc, "lokalny", "heslo-1234", "ekonom"); assert ldap_auth.provision(ldapc, {"username": "lokalny", "display": "x", "role": "admin"}) is None
+    assert ldapc.execute("SELECT role,source FROM users WHERE username='lokalny'").fetchone()[:] == ("ekonom", "local")
+    # recepcia: služby ostávajú, pri inej role sa zmažú
+    rea = ldap_auth.provision(ldapc, ldap_auth.lookup(cfg, "rea", "rea-pw1")); assert rea["role"] == "recepcia"
+    admin.save_user(ldapc, {"id": rea["id"], "role": "recepcia", "services": [iid(ldapc, VIV)], "active": True}, 0)
+    ldap_auth.provision(ldapc, ldap_auth.lookup(cfg, "rea", "rea-pw1")); assert ldapc.execute("SELECT COUNT(*) FROM user_services WHERE user_id=?", (rea["id"],)).fetchone()[0] == 1
+    with pytest.raises(admin.AdminError) as ei: admin.save_user(ldapc, {"id": rea["id"], "role": "admin", "active": True}, 0)   # rolu určuje LDAP
+    assert ei.value.code == 409
+    with pytest.raises(admin.AdminError): admin.save_user(ldapc, {"id": rea["id"], "role": "recepcia", "active": True, "password": "nove-heslo-1"}, 0)
+
+def test_ldap_infrastructure_error_and_test(ldapc, monkeypatch):
+    cfg = ldap_auth.get_config(ldapc)
+    t = ldap_auth.test(cfg, "jana", "jana-pw1"); assert t["ok"] and t["role"] == "admin" and t["groups"] == 1 and t["password"] == "heslo je správne"
+    assert not ldap_auth.test(cfg, "jana", "zle")["ok"] and not ldap_auth.test(cfg, "nikto")["ok"]
+    assert ldap_auth.test(cfg, "karol")["role"] is None and ldap_auth.test(cfg, "")["ok"]
+    monkeypatch.setattr(vault, "_backend", {"ldap": "zle-heslo-servisneho-uctu"})
+    with pytest.raises(ldap_auth.LdapError): ldap_auth.lookup(cfg, "jana", "jana-pw1")                           # zlý servisný účet = chyba infraštruktúry, nie „zlé heslo“
+
+def test_web_ldap_login(web, monkeypatch):
+    # v `web` fixture nie je LDAP zapnutý: lokálne prihlásenie funguje, neznámy používateľ je 401 (nie 503)
+    assert call(web, "/api/login", {"username": "admin", "password": "admin"}, http.cookiejar.CookieJar())[0] == 200
+    assert call(web, "/api/login", {"username": "nikto", "password": "nic"}, http.cookiejar.CookieJar())[0] == 401
+    jm = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "marketing", "password": "marketing"}, jm)
+    assert call(web, "/api/admin/ldap", jar=jm)[0] == 403 and call(web, "/api/admin/ldap/test", {"username": "x"}, jm)[0] == 403
+    ja = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "admin", "password": "admin"}, ja)
+    assert call(web, "/api/admin/ldap", jar=ja)[0] == 200 and call(web, "/api/admin/ldap/save", {"url": "http://zle"}, ja)[0] == 400
+    assert call(web, "/api/admin/ldap/test", {"username": "x"}, ja)[0] == 502                                    # nie je nastavený server
+
+
+def test_web_ldap_login_end_to_end(ldapc, tmp_path, monkeypatch):
+    monkeypatch.setenv("TELERADMON_DATA", str(tmp_path))
+    from teleradmon import config
+    cfg = config.load(); cfg["port"] = 0; cfg["bind"] = "127.0.0.1"
+    app = server.App(cfg, ldapc); srv = server.serve(app); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    web = f"http://127.0.0.1:{srv.server_address[1]}"
+    try:
+        jar = http.cookiejar.CookieJar()
+        st, me, _ = call(web, "/api/login", {"username": "jana", "password": "jana-pw1"}, jar)
+        assert st == 200 and me["role"] == "admin" and me["display"] == "Jana Nová" and call(web, "/api/me", jar=jar)[0] == 200
+        assert call(web, "/api/login", {"username": "jana", "password": "zle"}, http.cookiejar.CookieJar())[0] == 401
+        assert call(web, "/api/login", {"username": "karol", "password": "karol-pw1"}, http.cookiejar.CookieJar())[0] == 401        # bez skupiny
+        assert call(web, "/api/login", {"username": "admin", "password": "admin"}, http.cookiejar.CookieJar())[0] == 200               # lokálny účet funguje ďalej
+        assert call(web, "/api/login", {"username": "admin", "password": "jana-pw1"}, http.cookiejar.CookieJar())[0] == 401           # lokálny účet nejde cez LDAP
+        assert call(web, "/api/login", {"username": "jana", "password": "!"}, http.cookiejar.CookieJar())[0] == 401
+        # servisný účet nefunguje -> 503, nie 401
+        monkeypatch.setattr(vault, "_backend", {"ldap": "zle"})
+        assert call(web, "/api/login", {"username": "peter", "password": "peter-pw1"}, http.cookiejar.CookieJar())[0] == 503
+        assert call(web, "/api/login", {"username": "admin", "password": "admin"}, http.cookiejar.CookieJar())[0] == 200               # lokálny admin sa dostane dnu aj pri výpadku LDAP
+    finally:
+        srv.shutdown()

@@ -10,8 +10,8 @@ class VaultError(Exception):
 
 
 def _env_name(key):
-    if key == "smtp":
-        return "TELERADMON_SMTP_PASSWORD"
+    if key in ("smtp", "ldap"):
+        return f"TELERADMON_{key.upper()}_PASSWORD"
     return "TELERADMON_IMAP_" + re.sub(r"[^A-Za-z0-9]+", "_", key).upper()
 
 
