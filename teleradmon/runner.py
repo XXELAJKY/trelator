@@ -23,4 +23,8 @@ def run_server(cfg, stop=None, conn=None, on_ready=None):
         while not stop.is_set() and t.is_alive(): stop.wait(0.5)
     except KeyboardInterrupt: pass
     finally:
-        stop.set(); srv.shutdown(); srv.server_close(); logging.info("Zastavené.")
+        stop.set()
+        th = threading.Thread(target=srv.shutdown, daemon=True); th.start(); th.join(10)      # shutdown() by pri zaseknutí mohol blokovať navždy
+        if th.is_alive(): logging.error("Server sa do 10 s nezastavil, ukončujem násilne")
+        else: srv.server_close()
+        logging.info("Zastavené.")

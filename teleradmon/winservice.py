@@ -133,7 +133,10 @@ def run_as_service():
             super().__init__(args); self.stop_evt = threading.Event(); self.err = None
 
         def SvcStop(self):
-            self.ReportServiceStatus(ws.SERVICE_STOP_PENDING); self.stop_evt.set()
+            self.ReportServiceStatus(ws.SERVICE_STOP_PENDING, waitHint=30000); self.stop_evt.set()
+            # poistka: ak sa čisté zastavenie do 25 s nepodarí, proces sa ukončí, aby služba nezostala visieť v stave "Zastavuje sa"
+            t = threading.Timer(25, lambda: (logging.error("zastavenie služby trvá príliš dlho, ukončujem proces"), os._exit(1)))
+            t.daemon = True; t.start()
 
         def SvcDoRun(self):
             try:
