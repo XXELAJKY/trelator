@@ -729,3 +729,13 @@ def test_excluded_modalities_and_scope_and_senders(conn):
     assert parsers.detect_kind(parsers.read_message(other), ingest.t3c_senders(conn)) == "T3C"
     with pytest.raises(admin.AdminError): admin.save_settings(conn, cfg, {"t3c_senders": " , "})
     assert admin.get_settings(conn, cfg)["t3c_senders"] == ["tatramed.sk", "ina-domena.sk"]
+
+
+def test_local_addresses_allowed_and_in_cert(tmp_path, monkeypatch):
+    from teleradmon import config
+    monkeypatch.setenv("TELERADMON_DATA", str(tmp_path))
+    monkeypatch.setattr(config, "local_addresses", lambda: {"10.20.1.46", "srv1"})
+    assert {"10.20.1.46", "srv1", "localhost"} <= set(config.load()["allowed_hosts"])
+    (tmp_path / "config.json").write_text('{"allow_local_addresses": false}')
+    assert "10.20.1.46" not in config.load()["allowed_hosts"]
+    assert not any(a.startswith("169.254.") for a in config.local_addresses())

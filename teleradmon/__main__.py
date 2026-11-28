@@ -35,7 +35,7 @@ def main():
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     cfg = config.load()
     if a.cmd == "make-cert":
-        names = a.name or [cfg["server_name"], "localhost", "127.0.0.1"]
+        names = list(dict.fromkeys((a.name or [cfg["server_name"]]) + ["localhost", "127.0.0.1"] + sorted(config.local_addresses())))   # certifikát zahrnie aj IP a meno servera
         try: c, k = backup.make_cert(names, force=a.force)
         except backup.BackupError as e: raise SystemExit(str(e))
         print(f"Certifikát: {c}\nKľúč:      {k}\nPlatí pre: {', '.join(names)}\nPri ďalšom štarte pobeží HTTPS. Samopodpísaný certifikát treba na klientoch dôverovať (alebo použite certifikát vašej CA cez tls_cert/tls_key v config.json)."); return

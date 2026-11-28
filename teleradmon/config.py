@@ -28,6 +28,22 @@ def data_dir() -> Path:
     d.mkdir(parents=True, exist_ok=True)
     return d
 
+def local_addresses() -> set:
+    """IPv4 adresy a mená tohto servera (pre povolené Host hlavičky a TLS certifikát). Chyby zisťovania sa ignorujú."""
+    import socket
+    out = set()
+    try:
+        host = socket.gethostname(); out.add(host.lower())
+        fq = socket.getfqdn()
+        if fq: out.add(fq.lower())
+        for ip in socket.gethostbyname_ex(host)[2]:
+            out.add(ip)
+        for info in socket.getaddrinfo(host, None, socket.AF_INET):
+            out.add(info[4][0])
+    except OSError:
+        pass
+    return {x for x in out if x and not x.startswith("169.254.") and x != "0.0.0.0"}
+
 def load() -> dict:
     cfg = dict(DEFAULTS)
     p = data_dir() / "config.json"
@@ -35,5 +51,6 @@ def load() -> dict:
         cfg.update(json.loads(p.read_text(encoding="utf-8")))
     hosts = {h.lower() for h in cfg["allowed_hosts"]}
     hosts |= {cfg["server_name"].lower(), "localhost", "127.0.0.1"}
+    if cfg.get("allow_local_addresses", True): hosts |= local_addresses()      # IP a meno samotného servera; vypnutie: "allow_local_addresses": false
     cfg["allowed_hosts"] = sorted(hosts)
     return cfg
