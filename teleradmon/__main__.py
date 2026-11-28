@@ -1,14 +1,37 @@
 import argparse, logging, sys, threading, getpass
-from . import config, db, server, security, imap_poller, demo, report, backup
+from . import config, db, server, security, imap_poller, demo, report, backup, runner
 
 def main():
     for _s in (sys.stdout, sys.stderr):
         try: _s.reconfigure(encoding="utf-8", errors="replace")
         except Exception: pass
     ap = argparse.ArgumentParser(prog="teleradmon")
-    ap.add_argument("cmd", nargs="?", default="run", choices=["run", "demo", "create-admin", "init", "backup", "make-cert"])
+    ap.add_argument("cmd", nargs="?", default="run", choices=["run", "demo", "create-admin", "init", "backup", "make-cert", "service", "service-run"])
+    ap.add_argument("action", nargs="?", help="pre príkaz service: install | remove | start | stop | restart | status")
+    ap.add_argument("--data", help="dátový priečinok (service install)"); ap.add_argument("--user", help="účet služby (service install), inak LocalSystem"); ap.add_argument("--password"); ap.add_argument("--admin-user", help="create-admin: meno bez dopytovania (heslo z TELERADMON_ADMIN_PASSWORD)")
     ap.add_argument("--file"); ap.add_argument("--port", type=int); ap.add_argument("--bind"); ap.add_argument("--name", action="append", help="meno/IP servera pre certifikát (možno opakovať)"); ap.add_argument("--force", action="store_true")
     a = ap.parse_args()
+    if a.cmd == "service-run":
+        from . import winservice
+        try: winservice.run_as_service()
+        except winservice.ServiceError as e: raise SystemExit(str(e))
+        return
+    if a.cmd == "service":
+        from . import winservice as ws
+        try:
+            act = a.action or "status"
+            if act == "install": d = ws.install(a.data, a.user, a.password); print(f"Služba {ws.NAME} nainštalovaná (automatický štart). Dáta: {d}\nSpustenie: TeleradMonitor.exe service start")
+            elif act == "remove": print("Služba odstránená." if ws.remove() else "Služba nebola nainštalovaná.")
+            elif act == "start": ws.start(); print("Služba beží.")
+            elif act == "stop": ws.stop(); print("Služba zastavená.")
+            elif act == "restart":
+                try: ws.stop()
+                except ws.ServiceError: pass
+                ws.start(); print("Služba reštartovaná.")
+            elif act == "status": print(ws.status())
+            else: raise SystemExit("Použitie: service install|remove|start|stop|restart|status")
+        except ws.ServiceError as e: raise SystemExit(str(e))
+        return
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     cfg = config.load()
     if a.cmd == "make-cert":
@@ -28,21 +51,14 @@ def main():
     if a.cmd == "init":
         from . import catalog; catalog.seed_catalog(conn, catalog.load_file(a.file) if a.file else None); print("Štartovací zoznam pracovísk založený (voliteľné – pracoviská sa dajú definovať aj ručne)."); return
     if a.cmd == "create-admin":
-        u = input("Meno: "); pw = getpass.getpass("Heslo: ")
+        import os
+        if a.admin_user:
+            u = a.admin_user; pw = os.environ.get("TELERADMON_ADMIN_PASSWORD", "")
+            if not pw: raise SystemExit("Heslo zadajte v premennej TELERADMON_ADMIN_PASSWORD")
+        else: u = input("Meno: "); pw = getpass.getpass("Heslo: ")
         security.create_user(conn, u, pw, "admin", u); print("Vytvorené."); return
     stop = threading.Event()
-    threading.Thread(target=imap_poller.run_forever, args=(db.connect, cfg, stop), daemon=True).start()
-    threading.Thread(target=report.run_forever, args=(db.connect, cfg, stop), daemon=True).start()
-    threading.Thread(target=backup.run_forever, args=(db.connect, cfg, stop), daemon=True).start()
-    app = server.App(cfg, conn)
-    if not app.tls: logging.warning("TLS nie je nastavené, beží nešifrované HTTP. Spustite 'make-cert' alebo nastavte tls_cert/tls_key.")
-    else:
-        ci = backup.cert_info(cfg)
-        if ci.get("days_left") is not None and ci["days_left"] < 30: logging.warning("TLS certifikát vyprší o %s dní", ci["days_left"])
-    srv = server.serve(app)
-    logging.info("Teleradiológia Monitor na %s:%s (TLS=%s)", cfg["bind"], cfg["port"], app.tls)
-    try: srv.serve_forever()
-    except KeyboardInterrupt: stop.set()
+    runner.run_server(cfg, conn=conn)
 
 if __name__ == "__main__":
     main()

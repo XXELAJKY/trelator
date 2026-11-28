@@ -19,7 +19,8 @@ if ($LASTEXITCODE -ne 0) { throw "PyInstaller zlyhal." }
 Write-Host "Hotovo: dist\TeleradMonitor.exe" -ForegroundColor Green
 if ($needInst) {
     $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
-    & $iscc (Join-Path $root 'installer\TeleradMonitor.iss')
+    $ver = (& $py -c "import teleradmon;print(teleradmon.__version__)").Trim()
+    & $iscc "/DAppVersion=$ver" (Join-Path $root 'installer\TeleradMonitor.iss')
     if ($LASTEXITCODE -ne 0) { throw "Inno Setup zlyhal." }
     Write-Host "Instalator: installer\Output" -ForegroundColor Green
 }

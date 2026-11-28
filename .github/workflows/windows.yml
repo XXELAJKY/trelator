@@ -43,5 +43,45 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or -not (Get-ChildItem "$PWD\smoke\backups\telerad-*.db")) { Write-Host "zaloha zlyhala"; exit 1 }
           .\dist\TeleradMonitor.exe make-cert --name localhost
           if ($LASTEXITCODE -ne 0 -or -not (Test-Path "$PWD\smoke\tls\cert.pem")) { Write-Host "make-cert zlyhal"; exit 1 }
+      - name: Windows service test (real SCM)
+        shell: powershell
+        run: |
+          $exe = "$PWD\dist\TeleradMonitor.exe"; $d = "$PWD\svcdata"
+          $env:TELERADMON_ADMIN_PASSWORD = "ci-test-password-1"
+          .\scripts\service-install.cmd -Exe $exe -DataDir $d -Port 18446 -Bind 127.0.0.1 -NoCert -ServerName localhost -AdminUser ciadmin
+          $rc = $LASTEXITCODE
+          Write-Host "status: $(& $exe service status)"
+          if ($rc -ne 0) { if (Test-Path "$d\logs\teleradmon.log") { Get-Content "$d\logs\teleradmon.log" -Tail 40 }; exit 1 }
+          if ((& $exe service status) -ne 'RUNNING') { exit 1 }
+          & $exe service restart
+          if ($LASTEXITCODE -ne 0 -or (& $exe service status) -ne 'RUNNING') { exit 1 }
+          $r = Invoke-WebRequest http://127.0.0.1:18446/api/health -UseBasicParsing; Write-Host $r.Content
+          & $exe service stop
+          if ((& $exe service status) -ne 'STOPPED') { exit 1 }
+          .\scripts\service-uninstall.cmd -Exe $exe
+          if ((& $exe service status) -ne 'NOT_INSTALLED') { exit 1 }
+      - name: Build installer and test install/uninstall
+        shell: powershell
+        run: |
+          .\scripts\check-env.ps1 -Fix -NeedInstaller
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $iscc = @("${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe", "${env:ProgramFiles}\Inno Setup 6\ISCC.exe") | Where-Object { Test-Path $_ } | Select-Object -First 1
+          $ver = (.\.venv\Scripts\python.exe -c "import teleradmon;print(teleradmon.__version__)").Trim()
+          & $iscc "/DAppVersion=$ver" installer\TeleradMonitor.iss
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          $setup = (Get-ChildItem installer\Output\TeleradMonitor-Setup-*.exe | Select-Object -First 1).FullName
+          $dir = "$PWD\inst"
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir","/TASKS=service","/Port=18447","/Server=localhost","/Admin=ciadmin","/AdminPw=ci-test-password-1" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { exit 1 }
+          $exe = "$dir\TeleradMonitor.exe"
+          if ((& $exe service status) -ne 'RUNNING') { Write-Host "sluzba nebeží"; Get-Content "$env:ProgramData\TeleradMonitor\logs\teleradmon.log" -Tail 40 -ErrorAction SilentlyContinue; exit 1 }
+          [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+          $r = Invoke-WebRequest https://127.0.0.1:18447/api/health -UseBasicParsing; Write-Host $r.Content
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait -PassThru
+          Start-Sleep 3
+          if (Test-Path $exe) { Write-Host "exe ostal po odinstalovani"; exit 1 }
+          Write-Host "install/uninstall OK"
+      - uses: actions/upload-artifact@v4
+        with: { name: TeleradMonitor-Setup, path: installer/Output/TeleradMonitor-Setup-*.exe }
       - uses: actions/upload-artifact@v4
         with: { name: TeleradMonitor-exe, path: dist/TeleradMonitor.exe }

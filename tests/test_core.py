@@ -669,3 +669,35 @@ def test_web_backup_endpoints(web):
     assert call(web, "/api/admin/backup", jar=jar)[1]["backups"][0]["name"] == r["name"]
     j2 = http.cookiejar.CookieJar(); assert call(web, "/api/login", {"username": "ekonom", "password": "ekonom"}, j2)[0] == 200
     assert call(web, "/api/admin/backup", jar=j2)[0] == 403
+
+
+def test_runner_starts_and_stops_cleanly(tmp_path, monkeypatch):
+    from teleradmon import config, runner
+    monkeypatch.setenv("TELERADMON_DATA", str(tmp_path))
+    cfg = config.load(); cfg["port"] = 0; cfg["bind"] = "127.0.0.1"; cfg["imap_poll_seconds"] = 3600
+    stop = threading.Event(); box = {}
+    t = threading.Thread(target=runner.run_server, args=(cfg, stop), kwargs={"on_ready": lambda s: box.setdefault("port", s.server_address[1])}, daemon=True)
+    t.start()
+    for _ in range(50):
+        if "port" in box: break
+        threading.Event().wait(0.1)
+    assert urllib.request.urlopen(f"http://127.0.0.1:{box['port']}/api/health").status == 200
+    stop.set(); t.join(10); assert not t.is_alive()
+
+
+def test_cli_create_admin_noninteractive_and_service_guard(tmp_path, monkeypatch, capsys):
+    from teleradmon import __main__ as m, db
+    monkeypatch.setenv("TELERADMON_DATA", str(tmp_path)); monkeypatch.setenv("TELERADMON_ADMIN_PASSWORD", "ci-test-password-1")
+    monkeypatch.setattr("sys.argv", ["teleradmon", "create-admin", "--admin-user", "ciadmin"]); m.main()
+    assert db.connect().execute("SELECT role FROM users WHERE username='ciadmin'").fetchone()[0] == "admin"
+    monkeypatch.setattr("sys.argv", ["teleradmon", "service", "status"])
+    with pytest.raises(SystemExit) as e: m.main()                                      # mimo Windows: zrozumiteľná chyba, nie traceback
+    assert "pywin32" in str(e.value)
+
+
+def test_windows_scripts_are_ascii_and_installer_present():
+    from pathlib import Path
+    root = Path(__file__).resolve().parent.parent
+    for f in list((root / "scripts").glob("*.ps1")) + list((root / "scripts").glob("*.cmd")) + [root / "installer" / "TeleradMonitor.iss"]:
+        f.read_bytes().decode("ascii") if f.name != "build.ps1" and f.name != "check-env.ps1" and f.name != "run-dev.ps1" and f.name != "test.ps1" else None
+    assert "service-install.ps1" in (root / "installer" / "TeleradMonitor.iss").read_text()

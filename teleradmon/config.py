@@ -1,5 +1,5 @@
 """Konfigurácia: JSON súbor v dátovom priečinku (TELERADMON_DATA)."""
-import json, os
+import json, os, sys
 from pathlib import Path
 
 DEFAULTS = {
@@ -17,8 +17,14 @@ DEFAULTS = {
     "retention_days": 0,           # 0 = osobné údaje sa nemažú
 }
 
+def default_dir() -> str:
+    """Zabalený exe vo Windows používa %ProgramData%\\TeleradMonitor (rovnaké pre službu aj príkazy), vývoj ./data."""
+    if os.name == "nt" and getattr(sys, "frozen", False):
+        return os.path.join(os.environ.get("ProgramData", r"C:\ProgramData"), "TeleradMonitor")
+    return "./data"
+
 def data_dir() -> Path:
-    d = Path(os.environ.get("TELERADMON_DATA", "./data")).resolve()
+    d = Path(os.environ.get("TELERADMON_DATA") or default_dir()).resolve()
     d.mkdir(parents=True, exist_ok=True)
     return d
 
