@@ -77,7 +77,14 @@ jobs:
           if (-not $p.WaitForExit(240000)) { Write-Host "instalator visi"; Get-Content $log -Tail 10; Get-Content "$env:ProgramData\TeleradMonitor\service-install.log" -ErrorAction SilentlyContinue; Get-Process | Where-Object { $_.Name -match 'powershell|Setup|TeleradMonitor' } | Format-Table Name,Id; exit 1 }
           Get-Content $log -Tail 8
           Get-Content "$env:ProgramData\TeleradMonitor\service-install.log" -ErrorAction SilentlyContinue
-          if ($p.ExitCode -ne 0) { exit 1 }
+          if ($p.ExitCode -ne 0) {
+            Write-Host "--- teleradmon.log"; Get-Content "$env:ProgramData\TeleradMonitor\logs\teleradmon.log" -Tail 30 -ErrorAction SilentlyContinue
+            Write-Host "--- tls dir"; Get-ChildItem "$env:ProgramData\TeleradMonitor\tls" -ErrorAction SilentlyContinue | Format-Table Name,Length
+            Write-Host "--- config"; Get-Content "$env:ProgramData\TeleradMonitor\config.json" -ErrorAction SilentlyContinue
+            Write-Host "--- curl"; curl.exe -vk --max-time 10 https://127.0.0.1:18447/api/health 2>&1 | Select-Object -First 25
+            Write-Host "--- python client"; .\.venv\Scripts\python.exe -c "import ssl,urllib.request;c=ssl.create_default_context();c.check_hostname=False;c.verify_mode=ssl.CERT_NONE;print(urllib.request.urlopen('https://127.0.0.1:18447/api/health',context=c).read())"
+            exit 1
+          }
           $exe = "$dir\TeleradMonitor.exe"
           if ((& $exe service status) -ne 'RUNNING') { Write-Host "sluzba nebezi"; Get-Content "$env:ProgramData\TeleradMonitor\logs\teleradmon.log" -Tail 40 -ErrorAction SilentlyContinue; exit 1 }
           [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
