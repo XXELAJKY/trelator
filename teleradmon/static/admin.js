@@ -145,21 +145,27 @@ function adminUnmatched() {
     };
 
     const rowFor = (u) => {
-      const alias = h("input", { class: "inp", placeholder: "Alias (text z e-mailu)", value: u.suggest[0] || "" });
-      const pick = u.suggest.length > 1 ? h("select", { class: "inp", on: { change: (e) => { alias.value = e.target.value; } } }, u.suggest.map((x) => h("option", { value: x }, x))) : null;
-      const ws = h("select", { class: "inp" }, own.filter((i) => i.type === u.type).map((i) => h("option", { value: i.id }, i.name)));
-      const go = async () => { const r = await run("/api/admin/unmatched/assign", { instance_id: Number(ws.value), alias: alias.value }); if (r) { /* tabuľka sa prekreslila */ } };
+      const hasOwn = own.some((i) => i.type === u.type);
+      const side = (label, text) => {
+        if (!text) return h("div", { class: "form-row tight" }, h("span", { class: "badge b-neutral" }, label), h("span", { class: "muted" }, "(v e-maile nenájdené)"));
+        const alias = h("input", { class: "inp", value: text, title: "Text, ktorý sa hľadá v e-maile – môže byť aj len doména, napr. pdg-liben.cz" });
+        const ws = h("select", { class: "inp" }, own.filter((i) => i.type === u.type).map((i) => h("option", { value: i.id }, i.name)));
+        const go = () => run("/api/admin/unmatched/assign", { instance_id: Number(ws.value), alias: alias.value });
+        return h("div", {}, h("div", { class: "form-row tight" }, h("span", { class: "badge b-info" }, label), h("b", { class: "mono" }, text)),
+          hasOwn ? h("div", { class: "form-row tight" }, "Naše pracovisko: ", ws, " alias: ", alias, h("button", { class: "btn pri", on: { click: go } }, "Priradiť")) : h("span", { class: "muted" }, "najprv pridajte pracovisko"));
+      };
+      const sides = u.type === "T3C" ? [side("INŠTITÚCIA", u.institution)] : [side("ODOSIELATEĽ", u.sender), side("PRÍJEMCA", u.receiver)];
       return h("tr", {},
         h("td", { class: "mono" }, u.received_at.slice(0, 16).replace("T", " ")),
         h("td", {}, h("span", { class: "badge b-info" }, u.type), " ", u.subject),
         h("td", {}, h("span", { class: "badge b-yellow" }, u.reason)),
-        h("td", {}, !u.suggest.length ? h("span", { class: "muted" }, "Z e-mailu sa nedá vyčítať pracovisko ani protistrana – priradiť sa nedá (zahoďte, alebo upravte parser).") : own.some((i) => i.type === u.type) ? h("div", { class: "form-row tight" }, pick, alias, ws, h("button", { class: "btn pri", on: { click: go } }, "Priradiť")) : h("span", { class: "muted" }, "najprv pridajte pracovisko")),
+        h("td", {}, u.suggest.length ? sides : h("span", { class: "muted" }, "Z e-mailu sa nedá vyčítať odosielateľ ani príjemca – zahoďte, alebo upravte parser.")),
         h("td", {}, h("button", { class: "btn", title: "Zahodiť bez zaradenia", on: { click: () => run("/api/admin/unmatched/dismiss", { id: u.id }) } }, "Zahodiť")));
     };
     const again = h("button", { class: "btn", on: { click: async () => { const r = await run("/api/admin/unmatched/reprocess", {}); if (r) done(r); } } }, "Znova spracovať všetky");
     return [h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Nezaradené e-maily"),
-      h("div", { class: "cs" }, "Vyberte pracovisko a alias (text, ktorý sa v e-maile nachádza). Po priradení sa všetky čakajúce e-maily spracujú znova."), info), again),
-      msg, h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Prijaté", "Predmet", "Dôvod", "Priradiť k pracovisku", ""].map((x) => h("th", {}, x)))),
+      h("div", { class: "cs" }, "Pri každej strane (odosielateľ / príjemca) vyberte naše pracovisko a alias. Alias môže byť aj len doména (napr. pdg-liben.cz). Ak sú obe strany naše, vznikne odoslaná aj prijatá udalosť. Po priradení sa všetky čakajúce e-maily spracujú znova."), info), again),
+      msg, h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Prijaté", "Predmet", "Dôvod", "Odosielateľ / príjemca → naše pracovisko", ""].map((x) => h("th", {}, x)))),
         h("tbody", {}, rows.length ? rows.map(rowFor) : h("tr", {}, h("td", { colspan: 5, class: "empty" }, "Nič na zaradenie."))))))];
   });
 }
@@ -187,17 +193,19 @@ function adminSettings() {
         password: h("input", { class: "inp", type: "password", autocomplete: "new-password", placeholder: m && m.has_password ? "Heslo je nastavené (nechať prázdne)" : "Heslo" }),
         folder: h("input", { class: "inp", placeholder: "Priečinok", value: m ? m.folder : "INBOX" }),
         security: h("select", { class: "inp" }, [["ssl", "SSL/TLS (port 993)"], ["starttls", "STARTTLS (port 143)"]].map(([k, v]) => h("option", { value: k, selected: k === (m ? m.security : "ssl") || null }, v))),
+        mode: h("select", { class: "inp", title: "Čítať = e-maily v schránke zostanú nedotknuté. Presúvať = spracované sa presunú do archívneho priečinka." }, [["readonly", "Len čítať (nič nemazať ani presúvať)"], ["archive", "Presúvať spracované do archívu"]].map(([k, v]) => h("option", { value: k, selected: k === (m ? m.mode : "readonly") || null }, v))),
+        since: h("input", { class: "inp", type: "date", title: "Čítať len e-maily od tohto dátumu (prázdne = všetky)", value: m ? m.since : "" }),
         tls_mode: tlsSel(m && m.tls_mode),
         ca_file: h("input", { class: "inp", placeholder: "CA súbor (voliteľné), napr. C:\\certs\\firma-ca.pem", value: m ? m.ca_file : "" }),
       };
       const get = (active) => ({ id: m ? m.id : undefined, name: f.name.value, system: f.system.value, host: f.host.value, port: f.port.value,
-        username: f.username.value, password: f.password.value, folder: f.folder.value, security: f.security.value, tls_mode: f.tls_mode.value, ca_file: f.ca_file.value, active });
+        username: f.username.value, password: f.password.value, folder: f.folder.value, security: f.security.value, mode: f.mode.value, since: f.since.value, tls_mode: f.tls_mode.value, ca_file: f.ca_file.value, active });
       f.security.addEventListener("change", () => { const p = Number(f.port.value); if (f.security.value === "starttls" && p === 993) f.port.value = 143; else if (f.security.value === "ssl" && p === 143) f.port.value = 993; });
       return { f, get };
     };
     const nb = form(null);
     const addCard = h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Pridať poštovú schránku"),
-      h("div", { class: "cs" }, "Jedna schránka na systém (ePACS, T3C). Pracovisko sa rozpozná z obsahu e-mailu. Spracované e-maily sa presúvajú do archívneho priečinka. Pripojenie je vždy šifrované: SSL/TLS (993) alebo STARTTLS (143)."))),
+      h("div", { class: "cs" }, "Jedna schránka na systém (ePACS, T3C). Pracovisko sa rozpozná z obsahu e-mailu. Predvolene sa schránka len číta (e-maily sa nemažú ani nepresúvajú) a načítajú sa len novšie správy, voliteľne od zadaného dátumu. Pripojenie je vždy šifrované: SSL/TLS (993) alebo STARTTLS (143)."))),
       h("div", { class: "form-row" }, ...Object.values(nb.f), h("button", { class: "btn pri", on: { click: () => act("/api/admin/mailbox/save", nb.get(true), mailboxMsg, reload) } }, "Pridať")), mailboxMsg);
 
     const rowFor = (m) => {
@@ -215,7 +223,7 @@ function adminSettings() {
         h("td", {}, e.f.name, h("div", { class: "form-row tight" }, e.f.system)),
         h("td", {}, e.f.host, h("div", { class: "form-row tight" }, h("label", { class: "inl" }, "Port ", e.f.port))),
         h("td", {}, e.f.username, h("div", { class: "form-row tight" }, e.f.password)),
-        h("td", {}, e.f.folder, h("div", { class: "form-row tight" }, e.f.security), h("div", { class: "form-row tight" }, e.f.tls_mode), h("div", { class: "form-row tight" }, e.f.ca_file)),
+        h("td", {}, e.f.folder, h("div", { class: "form-row tight" }, e.f.mode), h("div", { class: "form-row tight" }, h("label", { class: "inl" }, "Čítať od ", e.f.since)), h("div", { class: "form-row tight" }, e.f.security), h("div", { class: "form-row tight" }, e.f.tls_mode), h("div", { class: "form-row tight" }, e.f.ca_file)),
         h("td", {}, h("span", { class: "badge " + (!m.active ? "b-neutral" : m.last_error ? "b-err" : m.last_ok ? "b-ok" : "b-yellow") }, !m.active ? "vypnutá" : m.last_error ? "chyba" : m.last_ok ? "beží" : "ešte nebežala"),
           h("div", { class: "muted small" }, "Posledne: " + fmtTime(m.last_ok), m.last_count !== null ? " (" + m.last_count + " e-mailov)" : ""),
           m.last_error ? h("div", { class: "errc small" }, m.last_error) : null, !m.has_password ? h("div", { class: "errc small" }, "Chýba heslo") : null),

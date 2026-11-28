@@ -250,6 +250,8 @@ def test_unmatched_assign_alias_reprocesses(conn):
 # ---- Nastavenia: schránky, IMAP (falošný server), mapovanie fáz, retencia
 from teleradmon import vault, imap_poller
 
+def c_star(a): return any(str(c).startswith('UID ') for c in a[1:])
+
 class FakeIMAP:
     store = {"INBOX": []}            # uid -> raw
     fail_login = False
@@ -258,15 +260,21 @@ class FakeIMAP:
         if FakeIMAP.fail_login or p != "tajne-heslo": raise imaplib.IMAP4.error("AUTHENTICATIONFAILED")
         return "OK", []
     def create(self, f): FakeIMAP.store.setdefault(f, []); return "OK", []
+    def response(self, name): return "OK", [b"77"]
     def select(self, f, readonly=False):
         if f not in FakeIMAP.store: return "NO", []
         self.sel = f; return "OK", [str(len(FakeIMAP.store[f])).encode()]
     def uid(self, cmd, *a):
         box = FakeIMAP.store[self.sel]
-        if cmd == "search": return "OK", [b" ".join(str(i).encode() for i in range(len(box)))]
-        if cmd == "fetch": return "OK", [(b"1 (BODY[] {1}", box[int(a[0])]), b")"]
-        if cmd == "copy": FakeIMAP.store[a[1]].append(box[int(a[0])]); return "OK", []
-        if cmd == "store": box[int(a[0])] = None; return "OK", []
+        if cmd == "search":
+            lo = 1
+            for c in a[1:]:
+                if c.startswith("UID "): lo = int(c[4:].split(":")[0])
+            FakeIMAP.criteria = a[1:]
+            return "OK", [b" ".join(str(i + 1).encode() for i in range(len(box)) if box[i] is not None and i + 1 >= lo or (box[i] is not None and c_star(a) and i == len(box) - 1))]
+        if cmd == "fetch": return "OK", [(b"1 (BODY[] {1}", box[int(a[0]) - 1]), b")"]
+        if cmd == "copy": FakeIMAP.store[a[1]].append(box[int(a[0]) - 1]); return "OK", []
+        if cmd == "store": box[int(a[0]) - 1] = None; return "OK", []
     def expunge(self): FakeIMAP.store[self.sel] = [x for x in FakeIMAP.store[self.sel] if x is not None]; return "OK", []
     def logout(self): return "BYE", []
 
@@ -284,7 +292,7 @@ def test_mailbox_crud_test_and_poll(conn, fakeimap):
     cfg = {"timezone": "Europe/Bratislava", "imap_archive_folder": "Archiv"}
     with pytest.raises(admin.AdminError): admin.save_mailbox(conn, {"name": "M", "system": "T3C", "host": "bad host/x", "username": "u"})
     with pytest.raises(admin.AdminError): admin.save_mailbox(conn, {"name": "M", "system": "T3C", "host": "imap.test", "port": 99999, "username": "u"})
-    mid = admin.save_mailbox(conn, {"name": "T3C schranka", "system": "T3C", "host": "imap.test", "username": "u", "password": "tajne-heslo"})
+    mid = admin.save_mailbox(conn, {"name": "T3C schranka", "system": "T3C", "host": "imap.test", "username": "u", "password": "tajne-heslo", "mode": "archive"})
     lst = admin.list_mailboxes(conn)
     assert lst[0]["has_password"] and "password" not in lst[0] and "tajne" not in str(lst)          # heslo sa nikdy nevracia
     assert admin.test_mailbox(conn, mid) == {"ok": True, "messages": 0}
@@ -810,3 +818,21 @@ def test_catalog_import_export_roundtrip(tmp_path):
     for bad in ([], {"X": []}, {"EPACS": "a"}, {"EPACS": [1]}, {"EPACS": [{"name": ""}]}):
         with pytest.raises(admin.AdminError):
             admin.import_catalog(conn, bad)
+
+
+def test_readonly_mode_never_modifies_mailbox(conn, fakeimap):
+    cfg = {"timezone": "Europe/Bratislava", "imap_archive_folder": "Archiv"}
+    mid = admin.save_mailbox(conn, {"name": "RO", "system": "T3C", "host": "imap.test", "username": "u", "password": "tajne-heslo", "since": "2026-11-01"})
+    assert admin.list_mailboxes(conn)[0]["mode"] == "readonly" and admin.list_mailboxes(conn)[0]["since"] == "2026-11-01"
+    with pytest.raises(admin.AdminError): admin.save_mailbox(conn, {"id": mid, "name": "RO", "system": "T3C", "host": "imap.test", "username": "u", "since": "1.11.2026"})
+    fakeimap.store["INBOX"] += [mail(SUB.format("odoslaná pre"), T3, "ro1")]
+    row = lambda: conn.execute("SELECT * FROM mailboxes").fetchone()
+    assert imap_poller.poll_and_record(conn, row(), cfg) == 1
+    assert len(fakeimap.store["INBOX"]) == 1 and "Archiv" not in fakeimap.store          # nič nezmazané ani presunuté
+    assert row()["last_uid"] == 1 and row()["uidvalidity"] == 77
+    assert "SINCE 01-Nov-2026" in fakeimap.criteria
+    assert imap_poller.poll_and_record(conn, row(), cfg) == 0                             # nič nové -> nič znova
+    fakeimap.store["INBOX"] += [mail(SUB.format("uložená inštitúciou"), T3, "ro2")]
+    assert imap_poller.poll_and_record(conn, row(), cfg) == 1 and row()["last_uid"] == 2
+    admin.save_mailbox(conn, {"id": mid, "name": "RO", "system": "T3C", "host": "imap.test", "username": "u", "since": "2026-10-01"})
+    assert row()["last_uid"] == 0                                                          # zmena dátumu = čítať odznova (duplicity sa vyfiltrujú)

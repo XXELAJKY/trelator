@@ -61,7 +61,8 @@ def connect(path=None) -> sqlite3.Connection:
         if col not in tcols:
             c.execute(f"ALTER TABLE api_tokens ADD COLUMN {col} {ddl}")
     mcols = [r[1] for r in c.execute("PRAGMA table_info(mailboxes)")]
-    for col, ddl in (("security", "TEXT NOT NULL DEFAULT 'ssl'"), ("tls_mode", "TEXT NOT NULL DEFAULT 'strict'"), ("ca_file", "TEXT NOT NULL DEFAULT ''")):
+    for col, ddl in (("security", "TEXT NOT NULL DEFAULT 'ssl'"), ("tls_mode", "TEXT NOT NULL DEFAULT 'strict'"), ("ca_file", "TEXT NOT NULL DEFAULT ''"),
+                     ("mode", "TEXT NOT NULL DEFAULT 'readonly'"), ("since", "TEXT NOT NULL DEFAULT ''"), ("last_uid", "INTEGER NOT NULL DEFAULT 0"), ("uidvalidity", "INTEGER NOT NULL DEFAULT 0")):
         if col not in mcols:
             c.execute(f"ALTER TABLE mailboxes ADD COLUMN {col} {ddl}")
     return c

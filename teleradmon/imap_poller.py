@@ -47,7 +47,68 @@ def test_mailbox(mb) -> dict:
         except Exception: pass
 
 
+_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+
+
+def _imap_date(iso):
+    """YYYY-MM-DD -> '05-Nov-2026' (IMAP SINCE; mesiac vždy anglicky, bez ohľadu na jazyk systému)."""
+    y, mo, d = (int(x) for x in iso.split("-"))
+    return f"{d:02d}-{_MONTHS[mo - 1]}-{y}"
+
+
 def poll_mailbox(conn, mb, archive_folder: str, tz: str) -> int:
+    if mb["mode"] == "archive":
+        return _poll_archive(conn, mb, archive_folder, tz)
+    return _poll_readonly(conn, mb, tz)
+
+
+def _poll_readonly(conn, mb, tz) -> int:
+    """Len číta: nič nemaže, nepresúva ani neoznačuje ako prečítané. Pamätá si posledné UID a načíta len novšie
+    (voliteľne len od zadaného dátumu). Opakované spracovanie je bezpečné – duplicity zachytí SHA-256 / Message-ID."""
+    n = 0
+    m = _open(mb)
+    try:
+        typ, _ = m.select(mb["folder"], readonly=True)
+        if typ != "OK":
+            raise RuntimeError(f"priečinok „{mb['folder']}“ sa nedá otvoriť")
+        validity = 0
+        try:
+            _t, v = m.response("UIDVALIDITY")
+            validity = int((v or [0])[0] or 0)
+        except Exception:
+            pass
+        last = mb["last_uid"] or 0
+        if validity and mb["uidvalidity"] and validity != mb["uidvalidity"]:
+            last = 0                         # schránka sa prečíslovala – začíname odznova (duplicity sa vyfiltrujú)
+        crit = [f"UID {last + 1}:*"] if last else []
+        if mb["since"]:
+            crit.append(f"SINCE {_imap_date(mb['since'])}")
+        typ, data = m.uid("search", None, *(crit or ["ALL"]))
+        uids = sorted(int(u) for u in (data[0].split() if data and data[0] else []))
+        ok_so_far = True
+        for uid in uids:
+            if uid <= last:
+                continue                     # „n:*“ vždy vráti aspoň poslednú správu
+            typ, parts = m.uid("fetch", str(uid), "(BODY.PEEK[])")
+            raw = next((p[1] for p in parts if isinstance(p, tuple)), None)
+            if raw is not None:
+                try:
+                    ingest.ingest(conn, raw, tz)
+                    n += 1
+                except Exception:
+                    log.exception("e-mail %s sa nepodarilo spracovať – skúsi sa znova", uid)
+                    ok_so_far = False
+            if ok_so_far:
+                last = uid
+        conn.execute("UPDATE mailboxes SET last_uid=?, uidvalidity=? WHERE id=?", (last, validity or mb["uidvalidity"], mb["id"]))
+        conn.commit()
+    finally:
+        try: m.logout()
+        except Exception: pass
+    return n
+
+
+def _poll_archive(conn, mb, archive_folder: str, tz: str) -> int:
     n = 0
     m = _open(mb)
     try:
