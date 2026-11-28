@@ -33,6 +33,44 @@ def list_instances(conn):
     return out
 
 
+def export_catalog(conn):
+    """Naše pracoviská s aliasmi vo formáte, ktorý prijíma import (záloha konfigurácie)."""
+    from . import catalog
+    out = {"EPACS": [], "T3C": []}
+    for r in conn.execute("SELECT * FROM instances WHERE own=1 ORDER BY type, name"):
+        pre = catalog._prefix(r["type"]); nm = r["name"][len(pre):] if r["name"].startswith(pre) else r["name"]
+        out[r["type"]].append({"name": nm, "aliases": [a[0] for a in conn.execute("SELECT alias FROM instance_aliases WHERE instance_id=? ORDER BY alias", (r["id"],))]})
+    return out
+
+
+def import_catalog(conn, data):
+    """Hromadné založenie pracovísk a aliasov (idempotentné). Vráti počty nových položiek."""
+    from . import catalog
+    if not isinstance(data, dict) or not (set(data) & {"EPACS", "T3C"}) or not set(data) <= {"EPACS", "T3C"}:
+        raise AdminError("Neplatný formát: očakáva sa objekt s kľúčmi EPACS a T3C (zoznam pracovísk s názvom a aliasmi)")
+    clean = {"EPACS": [], "T3C": []}; total = 0
+    for typ in ("EPACS", "T3C"):
+        items = data.get(typ) or []
+        if not isinstance(items, list): raise AdminError(f"{typ}: očakáva sa zoznam")
+        for w in items:
+            total += 1
+            if total > 500: raise AdminError("Najviac 500 pracovísk naraz")
+            if not isinstance(w, dict): raise AdminError(f"{typ}: každé pracovisko musí byť objekt s názvom a aliasmi")
+            name = _text(w.get("name"), "Názov pracoviska", 1, 100)
+            al = w.get("aliases") or [name]
+            if not isinstance(al, list) or len(al) > 50: raise AdminError(f"{name}: aliasy musia byť zoznam (najviac 50)")
+            als = []
+            for a in al:
+                a = str(a).strip()
+                if len(a) > 200: raise AdminError(f"{name}: alias je príliš dlhý")
+                if a and a not in als: als.append(a)
+            clean[typ].append({"name": name, "aliases": als})
+    before_i = conn.execute("SELECT COUNT(*) FROM instances").fetchone()[0]; before_a = conn.execute("SELECT COUNT(*) FROM instance_aliases").fetchone()[0]
+    catalog.seed_catalog(conn, clean)
+    return {"workplaces": conn.execute("SELECT COUNT(*) FROM instances").fetchone()[0] - before_i,
+            "aliases": conn.execute("SELECT COUNT(*) FROM instance_aliases").fetchone()[0] - before_a}
+
+
 def _get_instance(conn, iid):
     r = conn.execute("SELECT * FROM instances WHERE id=?", (iid,)).fetchone()
     if not r:

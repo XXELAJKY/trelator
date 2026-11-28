@@ -793,3 +793,20 @@ def test_local_addresses_has_time_limit(monkeypatch):
     monkeypatch.setattr(config, "_local_addresses_raw", lambda: time.sleep(30) or {"x"})
     t = time.time(); r = config.local_addresses(timeout=0.3)
     assert time.time() - t < 3 and r == set()
+
+
+def test_catalog_import_export_roundtrip(tmp_path):
+    import pytest
+    from teleradmon import admin, db
+    conn = db.connect(tmp_path / "t.db")
+    data = {"EPACS": [{"name": "Alfa", "aliases": ["alfa.sk", "Alfa Poliklinika"]}], "T3C": [{"name": "Beta"}]}
+    r = admin.import_catalog(conn, data)
+    assert r["workplaces"] >= 2 and r["aliases"] >= 3
+    again = admin.import_catalog(conn, data)
+    assert again == {"workplaces": 0, "aliases": 0}
+    out = admin.export_catalog(conn)
+    assert out["EPACS"][0]["name"] == "Alfa" and "alfa.sk" in out["EPACS"][0]["aliases"]
+    assert out["T3C"][0]["name"] == "Beta"
+    for bad in ([], {"X": []}, {"EPACS": "a"}, {"EPACS": [1]}, {"EPACS": [{"name": ""}]}):
+        with pytest.raises(admin.AdminError):
+            admin.import_catalog(conn, bad)

@@ -135,6 +135,8 @@ def make_handler(app: App):
             try:
                 with app.lock:
                     if path == "/api/admin/instance/save": r = {"id": admin.save_instance(app.conn, b)}
+                    elif path == "/api/admin/catalog/import":
+                        r = admin.import_catalog(app.conn, b.get("data")); r["reprocessed"] = ingest.reprocess_unmatched(app.conn, app.cfg["timezone"])
                     elif path == "/api/admin/instance/delete": admin.delete_instance(app.conn, int(b.get("id"))); r = {"ok": True}
                     elif path == "/api/admin/alias/add": r = {"id": admin.add_alias(app.conn, b.get("instance_id"), b.get("alias"))}
                     elif path == "/api/admin/alias/remove": admin.remove_alias(app.conn, b.get("id")); r = {"ok": True}
@@ -232,6 +234,9 @@ def make_handler(app: App):
                 except ValueError: return self._send(404, {"error": "nenájdené"})
                 with app.lock: ev = stats.instance_events(app.conn, user, iid, q.get("day"), q.get("direction"))
                 return self._send(404 if ev is None else 200, {"error": "nenájdené"} if ev is None else ev)
+            if path == "/api/admin/catalog":
+                if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                with app.lock: return self._send(200, admin.export_catalog(app.conn))
             if path == "/api/admin/instances":
                 if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, admin.list_instances(app.conn))

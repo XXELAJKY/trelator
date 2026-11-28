@@ -32,6 +32,22 @@ function adminWorkplaces() {
     const nName = h("input", { class: "inp", placeholder: "Názov pracoviska" });
     const nSince = h("input", { class: "inp", type: "date", title: "Pracovisko sa počíta od tohto dňa (príznak „nové“)" });
     const create = () => act("/api/admin/instance/save", { type: nSys.value, name: nName.value, since: nSince.value || undefined }, msg, reload);
+    const impMsg = h("div", { class: "err" }), impOk = h("div", { class: "okc" });
+    const doImport = async (text) => {
+      impMsg.textContent = impOk.textContent = "";
+      let data; try { data = JSON.parse(text); } catch (e) { impMsg.textContent = "Súbor nie je platný JSON: " + e.message; return; }
+      try {
+        const r = await api("/api/admin/catalog/import", { method: "POST", body: JSON.stringify({ data }) });
+        const re = r.reprocessed || {}; ADMIN_FLASH.wp = `Importované: ${r.workplaces} nových pracovísk, ${r.aliases} nových aliasov. Nezaradené e-maily: zaradených ${re.event || 0}, ostáva ${re.unmatched || 0}.`;
+        await reload();
+      } catch (e) { impMsg.textContent = e.message; }
+    };
+    const file = h("input", { type: "file", accept: ".json,application/json", on: { change: (e) => { const f = e.target.files[0]; if (f) f.text().then(doImport); } } });
+    const exportJson = async () => { const d = await api("/api/admin/catalog"); const a = h("a", { href: URL.createObjectURL(new Blob([JSON.stringify(d, null, 2)], { type: "application/json" })), download: "workplaces.json" }); document.body.append(a); a.click(); a.remove(); };
+    const impCard = h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Import a export zoznamu pracovísk"),
+      h("div", { class: "cs" }, "Súbor JSON (EPACS a T3C: zoznam pracovísk s názvom a aliasmi). Import nič nemaže ani neduplikuje a hneď znova spracuje nezaradené e-maily. Export uloží vaše pracoviská ako zálohu."))),
+      h("div", { class: "form-row" }, file, h("button", { class: "btn", on: { click: exportJson } }, "Stiahnuť zoznam (export)")), h("div", { class: "form-row col" }, impMsg, impOk));
+    impOk.textContent = ADMIN_FLASH.wp || ""; ADMIN_FLASH.wp = "";
     const addCard = h("div", { class: "card" },
       h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Nové naše pracovisko"),
         h("div", { class: "cs" }, "Všetko, čo nie je v zozname našich pracovísk, sa počíta ako „cudzie“. Pracovisko sa rozpoznáva podľa aliasov v texte e-mailu."))),
@@ -67,7 +83,7 @@ function adminWorkplaces() {
         h("div", { class: "cs" }, rows.filter((r) => r.own).length + " našich pracovísk"))),
         h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Pracovisko", "Stav", "Udalosti", "Aliasy", "Akcie"].map((x) => h("th", {}, x)))), h("tbody", {}, rows.map(rowFor)))));
     };
-    return [addCard, tableFor("EPACS"), tableFor("T3C")];
+    return [impCard, addCard, tableFor("EPACS"), tableFor("T3C")];
   });
 }
 
@@ -121,7 +137,7 @@ function adminUnmatched() {
     const [rows, inst] = await Promise.all([api("/api/unmatched"), api("/api/admin/instances")]);
     const own = inst.filter((i) => i.own && i.active);
     const msg = h("div", { class: "err" }), info = h("div", { class: "cs" });
-    const refreshBadge = async () => { try { S.me = await api("/api/me"); render(); } catch (e) { /* ignorovať */ } };
+    const refreshBadge = async () => { };
     const done = (res) => { info.textContent = "Spracované: " + res.event + " nových udalostí, " + res.unmatched + " zostáva nezaradených."; };
     const run = async (path, body) => {
       try { const r = await api(path, { method: "POST", body: JSON.stringify(body) }); await reload(); await refreshBadge(); return r; }
@@ -369,6 +385,7 @@ function adminReport() {
 }
 
 /* ---------------------------------------------------------------- LDAP */
+const ADMIN_FLASH = {};
 let LDAP_FLASH = "";
 function adminLdap() {
   return selfRefreshing(async (reload) => {
