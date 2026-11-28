@@ -739,3 +739,21 @@ def test_local_addresses_allowed_and_in_cert(tmp_path, monkeypatch):
     (tmp_path / "config.json").write_text('{"allow_local_addresses": false}')
     assert "10.20.1.46" not in config.load()["allowed_hosts"]
     assert not any(a.startswith("169.254.") for a in config.local_addresses())
+
+
+def test_tls_modes_and_mailbox_settings(conn, tmp_path):
+    import ssl
+    from teleradmon import tlsutil, admin, report
+    assert tlsutil.make_context().verify_flags & ssl.VERIFY_X509_STRICT                  # predvolene prísne
+    r = tlsutil.make_context("relaxed"); assert not r.verify_flags & ssl.VERIFY_X509_STRICT and r.verify_mode == ssl.CERT_REQUIRED and r.check_hostname
+    i = tlsutil.make_context("insecure"); assert i.verify_mode == ssl.CERT_NONE and not i.check_hostname
+    with pytest.raises(tlsutil.TlsError): tlsutil.make_context("x")
+    with pytest.raises(tlsutil.TlsError): tlsutil.make_context("strict", str(tmp_path / "nie.pem"))
+    mid = admin.save_mailbox(conn, {"name": "M", "system": "EPACS", "host": "imap.example.com", "username": "u", "tls_mode": "relaxed", "security": "starttls", "port": 143})
+    m = [x for x in admin.list_mailboxes(conn) if x["id"] == mid][0]; assert m["tls_mode"] == "relaxed" and m["ca_file"] == "" and m["security"] == "starttls"
+    with pytest.raises(admin.AdminError): admin.save_mailbox(conn, {"id": mid, "name": "M", "system": "EPACS", "host": "imap.example.com", "username": "u", "security": "plain"})
+    with pytest.raises(admin.AdminError): admin.save_mailbox(conn, {"id": mid, "name": "M", "system": "EPACS", "host": "imap.example.com", "username": "u", "tls_mode": "zle"})
+    with pytest.raises(admin.AdminError): admin.save_mailbox(conn, {"id": mid, "name": "M", "system": "EPACS", "host": "imap.example.com", "username": "u", "ca_file": str(tmp_path / "nie.pem")})
+    assert report.get_config(conn)["smtp"]["tls_mode"] == "strict"
+    report.save_config(conn, {"smtp": {"host": "smtp.example.com", "port": 465, "security": "ssl", "tls_mode": "relaxed"}})
+    assert report.get_config(conn)["smtp"]["tls_mode"] == "relaxed"

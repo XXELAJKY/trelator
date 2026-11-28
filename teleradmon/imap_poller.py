@@ -1,5 +1,6 @@
 """IMAP poller: jedna schránka na systém (ePACS / T3C). Pracovisko sa určuje z obsahu e-mailu, nie zo schránky."""
 import imaplib, ssl, threading, logging
+from . import tlsutil
 from datetime import datetime, timezone, timedelta
 from . import ingest, vault
 
@@ -14,7 +15,16 @@ def _open(mb):
     pw = vault.get(secret_key(mb["id"]))
     if not (mb["host"] and mb["username"] and pw):
         raise RuntimeError("chýba server, používateľ alebo heslo")
-    m = imaplib.IMAP4_SSL(mb["host"], mb["port"], ssl_context=ssl.create_default_context(), timeout=30)
+    ctx = tlsutil.make_context(mb["tls_mode"], mb["ca_file"])
+    if mb["security"] == "starttls":
+        m = imaplib.IMAP4(mb["host"], mb["port"], timeout=30)
+        try: m.starttls(ssl_context=ctx)
+        except Exception:
+            try: m.shutdown()
+            except Exception: pass
+            raise
+    else:
+        m = imaplib.IMAP4_SSL(mb["host"], mb["port"], ssl_context=ctx, timeout=30)
     try:
         m.login(mb["username"], pw)
     except Exception:

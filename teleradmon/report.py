@@ -5,13 +5,13 @@ from email.message import EmailMessage
 from email.utils import formatdate, make_msgid
 from html import escape
 from zoneinfo import ZoneInfo
-from . import stats, vault, ingest
+from . import stats, vault, ingest, tlsutil
 from .admin import AdminError, _put_setting
 
 log = logging.getLogger("teleradmon.report")
 DAYS = ["Po", "Ut", "St", "Št", "Pi", "So", "Ne"]
 DEFAULT = {"enabled": False, "send_time": "06:30", "weekdays": [0, 1, 2, 3, 4], "recipients": [],
-           "smtp": {"host": "", "port": 465, "security": "ssl", "username": "", "from_addr": ""}}
+           "smtp": {"host": "", "port": 465, "security": "ssl", "username": "", "from_addr": "", "tls_mode": "strict", "ca_file": ""}}
 EMAIL = re.compile(r"^[^@\s,;<>]{1,64}@[^@\s,;<>]{1,255}\.[A-Za-z]{2,}$")
 HOST = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
 ALL_USER = {"id": 0, "username": "report", "display": "report", "role": "marketing"}   # všetky pracoviská, bez osobných údajov
@@ -75,7 +75,9 @@ def save_config(conn, d):
         raise AdminError("Zabezpečenie musí byť ssl alebo starttls")
     if frm and not EMAIL.match(frm):
         raise AdminError("Neplatná adresa odosielateľa")
-    new["smtp"] = {"host": host, "port": port, "security": sec, "username": str(sm.get("username", cur["smtp"]["username"])).strip()[:200], "from_addr": frm}
+    try: tm, caf = tlsutil.check(sm.get("tls_mode", cur["smtp"]["tls_mode"]), sm.get("ca_file", cur["smtp"]["ca_file"]))
+    except tlsutil.TlsError as e: raise AdminError(str(e))
+    new["smtp"] = {"host": host, "port": port, "security": sec, "username": str(sm.get("username", cur["smtp"]["username"])).strip()[:200], "from_addr": frm, "tls_mode": tm, "ca_file": caf}
     if new["enabled"] and not (host and frm and rec):
         raise AdminError("Pre zapnutie reportu vyplňte SMTP server, adresu odosielateľa a aspoň jedného príjemcu")
     pw = sm.get("password")
@@ -160,7 +162,8 @@ def send(conn, tz, recipients=None):
     if not (sm["host"] and sm["from_addr"] and to):
         raise ReportError("Nie je nastavený SMTP server, odosielateľ alebo príjemca")
     subject, html, text = build(conn, tz)
-    ctx = ssl.create_default_context()
+    try: ctx = tlsutil.make_context(sm.get("tls_mode"), sm.get("ca_file"))
+    except tlsutil.TlsError as e: raise ReportError(str(e))
     try:
         cli = smtplib.SMTP_SSL(sm["host"], sm["port"], timeout=30, context=ctx) if sm["security"] == "ssl" else smtplib.SMTP(sm["host"], sm["port"], timeout=30)
         with cli:

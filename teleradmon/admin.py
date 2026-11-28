@@ -2,7 +2,7 @@
 import re, json
 from datetime import date
 from zoneinfo import ZoneInfo
-from . import security, rbac, ingest, parsers, vault, imap_poller
+from . import security, rbac, ingest, parsers, vault, imap_poller, tlsutil
 
 PREFIX = {"EPACS": "ePACS ", "T3C": "T3C "}
 
@@ -223,7 +223,7 @@ def list_mailboxes(conn):
     for r in conn.execute("SELECT * FROM mailboxes ORDER BY system, name"):
         out.append({"id": r["id"], "name": r["name"], "system": r["system"], "host": r["host"], "port": r["port"],
                     "username": r["username"], "folder": r["folder"], "active": bool(r["active"]),
-                    "has_password": vault.has(_mb_key(r["id"])), "last_ok": r["last_ok"], "last_error": r["last_error"],
+                    "security": r["security"], "tls_mode": r["tls_mode"], "ca_file": r["ca_file"], "has_password": vault.has(_mb_key(r["id"])), "last_ok": r["last_ok"], "last_error": r["last_error"],
                     "last_count": r["last_count"]})
     return out
 
@@ -245,6 +245,10 @@ def save_mailbox(conn, d):
     user = _text(d.get("username"), "Používateľ", 1, 200)
     folder = _text(d.get("folder") or "INBOX", "Priečinok", 1, 100)
     active = 1 if d.get("active", True) else 0
+    security_ = str(d.get("security") or "ssl")
+    if security_ not in ("ssl", "starttls"): raise AdminError("Zabezpečenie musí byť ssl alebo starttls")
+    try: tls_mode, ca_file = tlsutil.check(d.get("tls_mode"), d.get("ca_file"))
+    except tlsutil.TlsError as e: raise AdminError(str(e))
     pw = d.get("password") or ""
     dup = conn.execute("SELECT id FROM mailboxes WHERE name=? COLLATE NOCASE", (name,)).fetchone()
     if d.get("id"):
@@ -253,13 +257,13 @@ def save_mailbox(conn, d):
             raise AdminError("Schránka neexistuje", 404)
         if dup and dup["id"] != mid:
             raise AdminError("Schránka s týmto názvom už existuje", 409)
-        conn.execute("UPDATE mailboxes SET name=?, system=?, host=?, port=?, username=?, folder=?, active=? WHERE id=?",
-                     (name, system, host, port, user, folder, active, mid))
+        conn.execute("UPDATE mailboxes SET name=?, system=?, host=?, port=?, username=?, folder=?, active=?, security=?, tls_mode=?, ca_file=? WHERE id=?",
+                     (name, system, host, port, user, folder, active, security_, tls_mode, ca_file, mid))
     else:
         if dup:
             raise AdminError("Schránka s týmto názvom už existuje", 409)
-        mid = conn.execute("INSERT INTO mailboxes(name,system,host,port,username,folder,active) VALUES(?,?,?,?,?,?,?)",
-                           (name, system, host, port, user, folder, active)).lastrowid
+        mid = conn.execute("INSERT INTO mailboxes(name,system,host,port,username,folder,active,security,tls_mode,ca_file) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                           (name, system, host, port, user, folder, active, security_, tls_mode, ca_file)).lastrowid
     conn.commit()
     if pw:
         try:

@@ -3,6 +3,8 @@
    Každá obrazovka sa po akcii prekreslí sama (nie celá aplikácia), aby sa nestratili rozpísané polia. */
 
 const ROLE_LABEL = { admin: "Admin", marketing: "Marketing", ekonom: "Ekonóm", recepcia: "Recepcia" };
+const TLS_LABEL = { strict: "Certifikát: prísne (odporúčané)", relaxed: "Certifikát: zmierne (staršie interné CA)", insecure: "Certifikát: bez overovania (nebezpečné)" };
+const tlsSel = (v) => h("select", { class: "inp", title: "Zmierne rieši chybu „Missing Authority Key Identifier“. Bez overovania nechráni pred podvrhnutým serverom." }, Object.entries(TLS_LABEL).map(([k, l]) => h("option", { value: k, selected: k === (v || "strict") || null }, l)));
 const SYS_LABEL = { EPACS: "ePACS", T3C: "T3C / Redimed" };
 
 function selfRefreshing(build) {
@@ -168,14 +170,18 @@ function adminSettings() {
         username: h("input", { class: "inp", placeholder: "Používateľ", autocomplete: "off", value: m ? m.username : "" }),
         password: h("input", { class: "inp", type: "password", autocomplete: "new-password", placeholder: m && m.has_password ? "Heslo je nastavené (nechať prázdne)" : "Heslo" }),
         folder: h("input", { class: "inp", placeholder: "Priečinok", value: m ? m.folder : "INBOX" }),
+        security: h("select", { class: "inp" }, [["ssl", "SSL/TLS (port 993)"], ["starttls", "STARTTLS (port 143)"]].map(([k, v]) => h("option", { value: k, selected: k === (m ? m.security : "ssl") || null }, v))),
+        tls_mode: tlsSel(m && m.tls_mode),
+        ca_file: h("input", { class: "inp", placeholder: "CA súbor (voliteľné), napr. C:\\certs\\firma-ca.pem", value: m ? m.ca_file : "" }),
       };
       const get = (active) => ({ id: m ? m.id : undefined, name: f.name.value, system: f.system.value, host: f.host.value, port: f.port.value,
-        username: f.username.value, password: f.password.value, folder: f.folder.value, active });
+        username: f.username.value, password: f.password.value, folder: f.folder.value, security: f.security.value, tls_mode: f.tls_mode.value, ca_file: f.ca_file.value, active });
+      f.security.addEventListener("change", () => { const p = Number(f.port.value); if (f.security.value === "starttls" && p === 993) f.port.value = 143; else if (f.security.value === "ssl" && p === 143) f.port.value = 993; });
       return { f, get };
     };
     const nb = form(null);
     const addCard = h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Pridať poštovú schránku"),
-      h("div", { class: "cs" }, "Jedna schránka na systém (ePACS, T3C). Pracovisko sa rozpozná z obsahu e-mailu. Spracované e-maily sa presúvajú do archívneho priečinka. Pripojenie je šifrované (IMAP cez SSL, port 993)."))),
+      h("div", { class: "cs" }, "Jedna schránka na systém (ePACS, T3C). Pracovisko sa rozpozná z obsahu e-mailu. Spracované e-maily sa presúvajú do archívneho priečinka. Pripojenie je vždy šifrované: SSL/TLS (993) alebo STARTTLS (143)."))),
       h("div", { class: "form-row" }, ...Object.values(nb.f), h("button", { class: "btn pri", on: { click: () => act("/api/admin/mailbox/save", nb.get(true), mailboxMsg, reload) } }, "Pridať")), mailboxMsg);
 
     const rowFor = (m) => {
@@ -193,7 +199,7 @@ function adminSettings() {
         h("td", {}, e.f.name, h("div", { class: "form-row tight" }, e.f.system)),
         h("td", {}, e.f.host, h("div", { class: "form-row tight" }, h("label", { class: "inl" }, "Port ", e.f.port))),
         h("td", {}, e.f.username, h("div", { class: "form-row tight" }, e.f.password)),
-        h("td", {}, e.f.folder),
+        h("td", {}, e.f.folder, h("div", { class: "form-row tight" }, e.f.security), h("div", { class: "form-row tight" }, e.f.tls_mode), h("div", { class: "form-row tight" }, e.f.ca_file)),
         h("td", {}, h("span", { class: "badge " + (!m.active ? "b-neutral" : m.last_error ? "b-err" : m.last_ok ? "b-ok" : "b-yellow") }, !m.active ? "vypnutá" : m.last_error ? "chyba" : m.last_ok ? "beží" : "ešte nebežala"),
           h("div", { class: "muted small" }, "Posledne: " + fmtTime(m.last_ok), m.last_count !== null ? " (" + m.last_count + " e-mailov)" : ""),
           m.last_error ? h("div", { class: "errc small" }, m.last_error) : null, !m.has_password ? h("div", { class: "errc small" }, "Chýba heslo") : null),
@@ -204,7 +210,7 @@ function adminSettings() {
           h("button", { class: "btn", on: { click: () => confirm("Zmazať schránku „" + m.name + "“ aj s uloženým heslom?") && act("/api/admin/mailbox/delete", { id: m.id }, rm, reload) } }, "Zmazať"), rm, res));
     };
     const listCard = h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Poštové schránky"), h("div", { class: "cs" }, mbs.length + " schránok"))),
-      h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Názov a systém", "Server", "Používateľ a heslo", "Priečinok", "Stav", "Akcie"].map((x) => h("th", {}, x)))),
+      h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Názov a systém", "Server", "Používateľ a heslo", "Priečinok a certifikát", "Stav", "Akcie"].map((x) => h("th", {}, x)))),
         h("tbody", {}, mbs.length ? mbs.map(rowFor) : h("tr", {}, h("td", { colspan: 6, class: "empty" }, "Zatiaľ žiadna schránka. Pridajte ju vyššie."))))));
 
     /* --- všeobecné + T3C */
@@ -334,9 +340,10 @@ function adminReport() {
     const user = h("input", { class: "inp", value: sm.username, placeholder: "Prihlasovacie meno (voliteľné)", autocomplete: "off" });
     const pw = h("input", { class: "inp", type: "password", placeholder: sm.has_password ? "•••••• (uložené, ponechať prázdne)" : "Heslo", autocomplete: "new-password" });
     const from = h("input", { class: "inp", value: sm.from_addr, placeholder: "report@priklad.sk" });
+    const stls = tlsSel(sm.tls_mode), sca = h("input", { class: "inp wide", value: sm.ca_file || "", placeholder: "CA súbor (voliteľné), napr. C:\\certs\\firma-ca.pem" });
     const test = h("input", { class: "inp", placeholder: "adresa pre skúšobný e-mail" });
     const body = () => ({ enabled: en.checked, send_time: time.value, weekdays: days.filter((x) => x[1].checked).map((x) => x[0]), recipients: rec.value,
-      smtp: { host: host.value, port: Number(port.value), security: sec.value, username: user.value, from_addr: from.value, password: pw.value || undefined } });
+      smtp: { host: host.value, port: Number(port.value), security: sec.value, username: user.value, from_addr: from.value, tls_mode: stls.value, ca_file: sca.value, password: pw.value || undefined } });
     const say = (t, bad) => { msg.textContent = bad ? t : ""; ok.textContent = bad ? "" : t; };
     const save = async () => { try { await api("/api/admin/report/save", { method: "POST", body: JSON.stringify(body()) }); REPORT_FLASH = "Uložené."; await reload(); } catch (e) { say(e.message, true); } };
     const send = async (to) => {
@@ -351,7 +358,7 @@ function adminReport() {
         h("div", { class: "form-row" }, h("label", { class: "inl" }, en, " Zapnúť odosielanie"), h("label", { class: "inl" }, "Čas ", time),
           ...days.map(([, cb, n]) => h("label", { class: "inl" }, cb, " ", n))),
         h("div", { class: "form-row" }, h("span", { class: "lab" }, "Príjemcovia"), rec),
-        h("div", { class: "form-row" }, host, port, sec), h("div", { class: "form-row" }, user, pw, from),
+        h("div", { class: "form-row" }, host, port, sec), h("div", { class: "form-row" }, user, pw, from), h("div", { class: "form-row" }, stls, sca),
         h("div", { class: "form-row" }, h("button", { class: "btn pri", on: { click: save } }, "Uložiť"), test,
           h("button", { class: "btn", on: { click: () => test.value.trim() ? send(test.value.trim()) : say("Zadajte adresu pre skúšobný e-mail.", true) } }, "Poslať skúšobný"),
           h("button", { class: "btn", title: "Odošle report všetkým príjemcom teraz", on: { click: () => confirm("Odoslať report teraz všetkým príjemcom?") && send(null) } }, "Poslať všetkým teraz")),
