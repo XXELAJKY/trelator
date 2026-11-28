@@ -595,3 +595,17 @@ def test_web_ldap_login_end_to_end(ldapc, tmp_path, monkeypatch):
         assert call(web, "/api/login", {"username": "admin", "password": "admin"}, http.cookiejar.CookieJar())[0] == 200               # lokálny admin sa dostane dnu aj pri výpadku LDAP
     finally:
         srv.shutdown()
+
+
+def test_parser_real_world_shapes():
+    # tvary z reálnych e-mailov (anonymizované): prázdna inštitúcia v ePACS, viacslovná pseudo-modalita v T3C
+    from teleradmon import parsers
+    ep = ("ODESÍLATEL: a.sk - Odosielatel\nPŘÍJEMCE:   b.cz - Prijemca\n\nPACIENT: Novak Jan - 1001184789\n\n"
+          "STUDIE: UID: '1.2.3' Datum: '20261023' Čas: '131345.3580' Modality: 'DX,SR' Instituce: '' Popis: 'Rameno L'\n"
+          "Počet sérií: 2\nPočet snímků: 4\nDošlo k chybě: Ne\n\nZačátek přenosu: 2026-11-27 13:57:51\nKonec přenosu:   2026-11-27 13:57:56\n")
+    r = parsers.parse("EPACS", "ePACS notifikace", ep)
+    assert r["institution"] in (None, "") and r["modalities"] == ["DX", "SR"] and r["images"] == 4
+    t3 = ("Štúdia B***/12.10.2026 odoslaná pre NsP Testovo\nMeno pacienta: B***\nRok narodenia: 1966\nPohlavie: Žena\n"
+          "Modality: MR, PR, SR, Lekárske správy\nČas štúdie: 12.10.2026 17:05:48\n")
+    r = parsers.parse("T3C", "T3C: Štúdia B***/12.10.2026 odoslaná pre NsP Testovo", t3)
+    assert r["stage"] == "SENT" and r["institution"] == "NsP Testovo" and "Lekárske správy" in r["modalities"]
