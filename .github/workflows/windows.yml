@@ -74,8 +74,9 @@ jobs:
           $dir = "$PWD\inst"
           $log = "$PWD\setup.log"
           $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$log","/DIR=$dir","/TASKS=service","/Port=18447","/Server=localhost","/Admin=ciadmin","/AdminPw=ci-test-password-1" -PassThru
-          if (-not $p.WaitForExit(240000)) { Write-Host "instalator visi"; Get-Content $log -Tail 40; Get-Process | Where-Object { $_.Name -match 'powershell|Setup|TeleradMonitor' } | Format-Table Name,Id; exit 1 }
-          Get-Content $log -Tail 25
+          if (-not $p.WaitForExit(240000)) { Write-Host "instalator visi"; Get-Content $log -Tail 10; Get-Content "$env:ProgramData\TeleradMonitor\service-install.log" -ErrorAction SilentlyContinue; Get-Process | Where-Object { $_.Name -match 'powershell|Setup|TeleradMonitor' } | Format-Table Name,Id; exit 1 }
+          Get-Content $log -Tail 8
+          Get-Content "$env:ProgramData\TeleradMonitor\service-install.log" -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) { exit 1 }
           $exe = "$dir\TeleradMonitor.exe"
           if ((& $exe service status) -ne 'RUNNING') { Write-Host "sluzba nebezi"; Get-Content "$env:ProgramData\TeleradMonitor\logs\teleradmon.log" -Tail 40 -ErrorAction SilentlyContinue; exit 1 }

@@ -37,6 +37,7 @@ if (-not $admin) {
     exit $p.ExitCode
 }
 $script:elevated = $true
+try { New-Item -ItemType Directory -Force -Path (Join-Path $env:ProgramData 'TeleradMonitor') | Out-Null; Start-Transcript -Path (Join-Path $env:ProgramData 'TeleradMonitor\service-install.log') -Force | Out-Null } catch { }
 
 # 2) exe
 if (-not $Exe) {
