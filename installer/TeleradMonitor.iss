@@ -44,6 +44,9 @@ Name: "{group}\Restart sluzby"; Filename: "{app}\scripts\service-restart.cmd"
 Name: "{group}\Dokumentacia"; Filename: "{app}\README.md"
 
 [Code]
+function SetEnvironmentVariable(lpName, lpValue: String): Boolean;
+  external 'SetEnvironmentVariableW@kernel32.dll stdcall';
+
 var
   Page: TInputQueryWizardPage;
 
