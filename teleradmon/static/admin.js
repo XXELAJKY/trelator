@@ -98,10 +98,11 @@ function adminUsers() {
     const rowFor = (u) => {
       const rm = h("div", { class: "err" }), disp = h("input", { class: "inp", value: u.display }), role = roleSel(u.role);
       const pw = h("input", { class: "inp", type: "password", placeholder: u.source === "local" ? "Nové heslo (voliteľné)" : "externý účet", autocomplete: "new-password", disabled: u.source === "local" ? null : true });
+      const ldap = u.source === "ldap"; if (ldap) { role.disabled = true; role.title = "Rolu určuje skupina v adresári"; }
       const svc = svcBox(u.services, u.role === "recepcia"); role.addEventListener("change", () => syncSvc(role, svc)); syncSvc(role, svc);
       const save = (active) => act("/api/admin/user/save", { id: u.id, display: disp.value, role: role.value, active, password: pw.value, services: picked(svc) }, rm, reload);
       return h("tr", {},
-        h("td", {}, h("b", {}, u.username), h("div", { class: "muted small" }, u.source === "local" ? "lokálny účet" : u.source)),
+        h("td", {}, h("b", {}, u.username), h("div", { class: "muted small" }, u.source === "local" ? "lokálny účet" : ldap ? [h("span", { class: "badge b-info" }, "LDAP"), " rola podľa skupiny v adresári"] : u.source)),
         h("td", {}, disp), h("td", {}, role), h("td", { class: "svcell" }, svcCell(role, svc)), h("td", {}, pw),
         h("td", {}, h("span", { class: "badge " + (u.active ? "b-ok" : "b-neutral") }, u.active ? "aktívny" : "vypnutý")),
         h("td", { class: "nowrap" }, h("button", { class: "btn", on: { click: () => save(u.active) } }, "Uložiť"), " ",
