@@ -143,9 +143,9 @@ def run_as_service():
                 setup_file_log()
                 from . import config, runner
                 cfg = config.load()
-                self.ReportServiceStatus(ws.SERVICE_START_PENDING)
+                self.ReportServiceStatus(ws.SERVICE_START_PENDING, waitHint=60000)
                 runner.run_server(cfg, self.stop_evt, on_ready=lambda s: self.ReportServiceStatus(ws.SERVICE_RUNNING))
-            except Exception as e:
+            except (Exception, SystemExit) as e:
                 logging.exception("služba zlyhala pri štarte"); self.err = e
                 sm.LogErrorMsg(f"{NAME}: {e}")
                 self.ReportServiceStatus(ws.SERVICE_STOPPED, win32ExitCode=1)       # SCM uvidí chybu a použije reštart podľa nastavenia

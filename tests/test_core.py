@@ -775,3 +775,13 @@ def test_https_idle_connection_does_not_block_server(tmp_path, monkeypatch):
     finally:
         for s_ in idle: s_.close()
         srv.shutdown()
+
+
+def test_invalid_config_json_gives_clear_error(tmp_path, monkeypatch):
+    from teleradmon import config
+    monkeypatch.setenv("TELERADMON_DATA", str(tmp_path))
+    (tmp_path / "config.json").write_text('{"port": 8445,\n "allowed_hosts": ["10.0.0.1"],\n}')
+    with pytest.raises(SystemExit) as e: config.load()
+    assert "riadok 3" in str(e.value) and "config.json" in str(e.value)
+    (tmp_path / "config.json").write_bytes(b'\xef\xbb\xbf{"port": 8446}')               # BOM z Poznámkového bloku
+    assert config.load()["port"] == 8446

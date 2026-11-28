@@ -48,7 +48,11 @@ def load() -> dict:
     cfg = dict(DEFAULTS)
     p = data_dir() / "config.json"
     if p.exists():
-        cfg.update(json.loads(p.read_text(encoding="utf-8")))
+        try:
+            cfg.update(json.loads(p.read_text(encoding="utf-8-sig")))      # -sig: Poznámkový blok niekedy pridá BOM
+        except json.JSONDecodeError as e:
+            raise SystemExit(f"Súbor {p} nie je platný JSON (riadok {e.lineno}, stĺpec {e.colno}: {e.msg}). Opravte ho, "
+                             f"typicky chýba alebo je navyše čiarka, alebo zmažte celý súbor (nastavenia sa vrátia na predvolené).")
     hosts = {h.lower() for h in cfg["allowed_hosts"]}
     hosts |= {cfg["server_name"].lower(), "localhost", "127.0.0.1"}
     if cfg.get("allow_local_addresses", True): hosts |= local_addresses()      # IP a meno samotného servera; vypnutie: "allow_local_addresses": false
