@@ -61,6 +61,7 @@ jobs:
           .\scripts\service-uninstall.cmd -Exe $exe
           if ((& $exe service status) -ne 'NOT_INSTALLED') { exit 1 }
       - name: Build installer and test install/uninstall
+        timeout-minutes: 12
         shell: powershell
         run: |
           .\scripts\check-env.ps1 -Fix -NeedInstaller
@@ -71,15 +72,19 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit 1 }
           $setup = (Get-ChildItem installer\Output\TeleradMonitor-Setup-*.exe | Select-Object -First 1).FullName
           $dir = "$PWD\inst"
-          $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/DIR=$dir","/TASKS=service","/Port=18447","/Server=localhost","/Admin=ciadmin","/AdminPw=ci-test-password-1" -Wait -PassThru
+          $log = "$PWD\setup.log"
+          $p = Start-Process $setup -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/NORESTART","/LOG=$log","/DIR=$dir","/TASKS=service","/Port=18447","/Server=localhost","/Admin=ciadmin","/AdminPw=ci-test-password-1" -PassThru
+          if (-not $p.WaitForExit(240000)) { Write-Host "instalator visi"; Get-Content $log -Tail 40; Get-Process | Where-Object { $_.Name -match 'powershell|Setup|TeleradMonitor' } | Format-Table Name,Id; exit 1 }
+          Get-Content $log -Tail 25
           if ($p.ExitCode -ne 0) { exit 1 }
           $exe = "$dir\TeleradMonitor.exe"
-          if ((& $exe service status) -ne 'RUNNING') { Write-Host "sluzba nebeží"; Get-Content "$env:ProgramData\TeleradMonitor\logs\teleradmon.log" -Tail 40 -ErrorAction SilentlyContinue; exit 1 }
+          if ((& $exe service status) -ne 'RUNNING') { Write-Host "sluzba nebezi"; Get-Content "$env:ProgramData\TeleradMonitor\logs\teleradmon.log" -Tail 40 -ErrorAction SilentlyContinue; exit 1 }
           [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
           $r = Invoke-WebRequest https://127.0.0.1:18447/api/health -UseBasicParsing; Write-Host $r.Content
-          $u = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES" -Wait -PassThru
-          Start-Sleep 3
-          if (Test-Path $exe) { Write-Host "exe ostal po odinstalovani"; exit 1 }
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/LOG=$PWD\unins.log" -PassThru
+          [void]$u.WaitForExit(120000)
+          Start-Sleep 5
+          if (Test-Path $exe) { Write-Host "exe ostal po odinstalovani"; Get-Content "$PWD\unins.log" -Tail 30 -ErrorAction SilentlyContinue; exit 1 }
           Write-Host "install/uninstall OK"
       - uses: actions/upload-artifact@v4
         with: { name: TeleradMonitor-Setup, path: installer/Output/TeleradMonitor-Setup-*.exe }
