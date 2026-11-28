@@ -210,16 +210,19 @@ function adminSettings() {
     const g = st.general;
     const tz = h("input", { class: "inp", value: g.timezone }), poll = h("input", { class: "inp narrow", type: "number", value: g.imap_poll_seconds });
     const arch = h("input", { class: "inp", value: g.imap_archive_folder }), ret = h("input", { class: "inp narrow", type: "number", value: g.retention_days });
+    const exm = h("input", { class: "inp wide", value: st.excluded_modalities.join(", ") }), snd = h("input", { class: "inp wide", value: st.t3c_senders.join(", ") });
     const maps = {};
     const mapRows = st.stages.map((s) => { maps[s] = h("select", { class: "inp" }, Object.entries(DIR_LABEL).map(([k, l]) => h("option", { value: k, selected: k === st.t3c_map[s] || null }, l))); return h("div", { class: "form-row tight" }, h("span", { class: "stage" }, "T3C: " + STAGE_LABEL[s]), maps[s]); });
     const saveAll = async () => {
-      const body = { general: { timezone: tz.value, imap_poll_seconds: Number(poll.value), imap_archive_folder: arch.value, retention_days: Number(ret.value) }, t3c_map: Object.fromEntries(Object.entries(maps).map(([k, v]) => [k, v.value])) };
+      const body = { general: { timezone: tz.value, imap_poll_seconds: Number(poll.value), imap_archive_folder: arch.value, retention_days: Number(ret.value) }, t3c_map: Object.fromEntries(Object.entries(maps).map(([k, v]) => [k, v.value])), excluded_modalities: exm.value, t3c_senders: snd.value };
       if (await act("/api/admin/settings/save", body, msg, reload)) { ok.textContent = "Uložené " + new Date().toLocaleTimeString("sk-SK"); }
     };
     const setCard = h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Všeobecné nastavenia"), ok)),
       h("div", { class: "form-row" }, h("label", { class: "inl" }, "Časová zóna ", tz), h("label", { class: "inl" }, "Kontrola schránky každých ", poll, " s"), h("label", { class: "inl" }, "Archívny priečinok ", arch)),
       h("div", { class: "form-row" }, h("label", { class: "inl" }, "Mazať osobné údaje po ", ret, " dňoch (0 = nemazať; min. 30)"),
         h("span", { class: "muted small" }, "Zmaže meno, rodné číslo a text e-mailu. Štatistika, rok narodenia a pohlavie ostávajú.")),
+      h("div", { class: "form-row col" }, h("label", { class: "inl" }, "Modality vynechané zo štatistík (oddelené čiarkou) ", exm), h("span", { class: "muted small" }, "Nie sú zobrazovacie vyšetrenia. Zmena platí aj spätne, údaje sa nemažú.")),
+      h("div", { class: "form-row col" }, h("label", { class: "inl" }, "Odosielatelia T3C notifikácií (časť adresy, oddelené čiarkou) ", snd), h("span", { class: "muted small" }, "E-mail od takého odosielateľa sa berie ako T3C. Ostatné ako ePACS, ak ich nezaradí predmet.")),
       h("div", { class: "cs pad" }, "Ktoré fázy štúdie z T3C sa počítajú. Zmena platí pre nové e-maily."), ...mapRows,
       h("div", { class: "form-row" }, h("button", { class: "btn pri", on: { click: saveAll } }, "Uložiť nastavenia")), msg);
     return [listCard, addCard, setCard];

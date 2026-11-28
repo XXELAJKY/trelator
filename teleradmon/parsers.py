@@ -111,9 +111,9 @@ def parse_epacs(subject: str, body: str) -> dict:
             "error": None if err is None else (1 if _norm(err).startswith("ano") else 0),
             "transfer_start": _dt(f.get("zacatek prenosu")), "transfer_end": _dt(f.get("konec prenosu"))}
 
-def detect_kind(msg: dict) -> str:
+def detect_kind(msg: dict, senders=("tatramed.sk",)) -> str:
     """Typ notifikácie podľa odosielateľa/predmetu/tela (jedna schránka môže mať oba typy)."""
-    if "tatramed" in msg["from"].lower() or re.match(r"\s*T3C\s*:", msg["subject"], re.I) or T3C_SUBJECT.search(msg["subject"]):
+    if any(x and x in msg["from"].lower() for x in senders) or re.match(r"\s*T3C\s*:", msg["subject"], re.I) or T3C_SUBJECT.search(msg["subject"]):
         return "T3C"
     return "EPACS"
 

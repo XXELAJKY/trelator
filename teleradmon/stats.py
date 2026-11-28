@@ -2,7 +2,7 @@
 from datetime import date, timedelta
 from zoneinfo import ZoneInfo
 from datetime import datetime
-from . import rbac
+from . import rbac, ingest
 
 PERIODS = ("today", "yesterday", "7d", "30d", "month", "year", "custom")
 
@@ -45,26 +45,32 @@ def _agg(conn, ids, d1, d2):
         out[r["instance_id"]] = dict(r)
     return out
 
-def overview(conn, user, period="today", system="ALL", compare=False, start=None, end=None, tz="Europe/Bratislava"):
+def overview(conn, user, period="today", system="ALL", compare=False, start=None, end=None, tz="Europe/Bratislava", scope="ALL"):
     ref = today(tz)
     d1, d2 = period_range(period, ref, start, end)
     ids = _ids(conn, user, system)
+    if scope not in ("ALL", "OWN", "FOREIGN"): raise ValueError("Neplatný rozsah pracovísk")
+    if scope != "ALL" and ids:
+        q0 = ",".join("?" * len(ids))
+        ids = [r[0] for r in conn.execute(f"SELECT id FROM instances WHERE own=? AND id IN ({q0})", [1 if scope == "OWN" else 0, *ids])]
     cur = _agg(conn, ids, d1, d2)
     p1, p2 = minus_year(d1), minus_year(d2)
     prev = _agg(conn, ids, p1, p2) if compare else {}
     insts = {r["id"]: r for r in conn.execute("SELECT * FROM instances WHERE id IN (%s)" % ",".join("?" * len(ids)), ids)} if ids else {}
 
     # modality (počty výskytov) per inštancia
-    mods = {}
+    mods = {}; excl = ingest.excluded_modalities(conn)
     if ids:
         q = ",".join("?" * len(ids))
         for r in conn.execute(
                 f"SELECT e.instance_id iid, m.modality mo, COUNT(*) n FROM events e JOIN event_modalities m ON m.event_id=e.id "
                 f"WHERE e.day BETWEEN ? AND ? AND e.instance_id IN ({q}) GROUP BY e.instance_id, m.modality",
                 [d1.isoformat(), d2.isoformat(), *ids]):
+            if ingest.norm(r["mo"]) in excl: continue
             mods.setdefault(r["iid"], {})[r["mo"]] = r["n"]
 
     rows, tot = [], {"EPACS": {"s": 0, "r": 0}, "T3C": {"s": 0, "r": 0}}
+    split = {"own": {"s": 0, "r": 0}, "foreign": {"s": 0, "r": 0}}
     ser = img = err = 0
     cs = ps = cr = pr = cser = pser = 0
     for iid, inst in sorted(insts.items(), key=lambda kv: (not kv[1]["own"], kv[1]["name"])):
@@ -72,6 +78,7 @@ def overview(conn, user, period="today", system="ALL", compare=False, start=None
         s, r = int(c.get("s") or 0), int(c.get("r") or 0)
         is_e = inst["type"] == "EPACS"
         t = tot[inst["type"]]; t["s"] += s; t["r"] += r
+        sp = split["own" if inst["own"] else "foreign"]; sp["s"] += s; sp["r"] += r
         if is_e:
             ser += int(c.get("ser") or 0); img += int(c.get("img") or 0); err += int(c.get("err") or 0)
         row = {"id": iid, "name": inst["name"], "type": inst["type"], "mailbox": inst["mailbox"],
@@ -94,7 +101,7 @@ def overview(conn, user, period="today", system="ALL", compare=False, start=None
     def pct(c, p): return round((c - p) * 100 / p) if p else None
     kpi = {"sent": {"total": tot["EPACS"]["s"] + tot["T3C"]["s"], "epacs": tot["EPACS"]["s"], "t3c": tot["T3C"]["s"]},
            "recv": {"total": tot["EPACS"]["r"] + tot["T3C"]["r"], "epacs": tot["EPACS"]["r"], "t3c": tot["T3C"]["r"]},
-           "series": ser, "images": img, "errors": err,
+           "own": split["own"], "foreign": split["foreign"], "series": ser, "images": img, "errors": err,
            "error_pct": round(err * 100 / (tot["EPACS"]["s"] + tot["EPACS"]["r"]), 1) if (tot["EPACS"]["s"] + tot["EPACS"]["r"]) else 0.0}
     if compare:
         kpi["sent"]["delta_pct"] = pct(cs, ps); kpi["recv"]["delta_pct"] = pct(cr, pr); kpi["series_delta_pct"] = pct(cser, pser)

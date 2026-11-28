@@ -222,7 +222,7 @@ def make_handler(app: App):
                 try:
                     with app.lock:
                         d = stats.overview(app.conn, user, q.get("period", "today"), q.get("system", "ALL"),
-                                           q.get("compare") == "1", q.get("from"), q.get("to"), app.cfg["timezone"])
+                                           q.get("compare") == "1", q.get("from"), q.get("to"), app.cfg["timezone"], q.get("scope", "ALL"))
                 except ValueError as e:
                     return self._send(400, {"error": str(e)})
                 return self._send(200, d)

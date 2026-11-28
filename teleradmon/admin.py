@@ -189,7 +189,7 @@ def list_unmatched(conn):
         kind, suggest = "EPACS", []
         msg = {"subject": r["subject"] or "", "body": r["body"] or "", "from": ""}
         try:
-            kind = parsers.detect_kind(msg)
+            kind = parsers.detect_kind(msg, ingest.t3c_senders(conn))
             p = parsers.parse(kind, msg["subject"], msg["body"])
             cands = [p.get("institution")] if kind == "T3C" else [p.get("receiver"), p.get("sender")]
             suggest = [str(c).strip() for c in cands if c and str(c).strip()]
@@ -318,7 +318,9 @@ def apply_general(conn, cfg):
 
 def get_settings(conn, cfg):
     m = ingest.get_setting(conn, "t3c_stage_map", ingest.DEFAULT_T3C_STAGE_MAP)
-    return {"general": {k: cfg[k] for k in GENERAL_KEYS}, "t3c_map": {s: m.get(s, "") for s in T3C_STAGES}, "stages": list(T3C_STAGES)}
+    return {"general": {k: cfg[k] for k in GENERAL_KEYS}, "t3c_map": {s: m.get(s, "") for s in T3C_STAGES}, "stages": list(T3C_STAGES),
+            "excluded_modalities": ingest.get_setting(conn, "excluded_modalities", ingest.DEFAULT_EXCLUDED_MODALITIES),
+            "t3c_senders": ingest.get_setting(conn, "t3c_senders", ingest.DEFAULT_T3C_SENDERS)}
 
 
 def _put_setting(conn, key, value):
@@ -356,6 +358,17 @@ def save_settings(conn, cfg, d):
             if v:
                 clean[s] = v
         _put_setting(conn, "t3c_stage_map", clean)
+    for key, label, lo in (("excluded_modalities", "Vynechané modality", 0), ("t3c_senders", "Odosielatelia T3C", 1)):
+        if key in d:
+            raw = d[key]
+            if isinstance(raw, str): raw = raw.split(",")
+            vals = []
+            for x in raw:
+                x = str(x).strip()
+                if x and x.lower() not in [v.lower() for v in vals]: vals.append(x)
+            if len(vals) > 50 or any(len(x) > 80 for x in vals): raise AdminError(f"{label}: najviac 50 položiek po 80 znakov")
+            if len(vals) < lo: raise AdminError(f"{label}: zadajte aspoň jednu položku")
+            _put_setting(conn, key, vals)
     for k, v in new.items():
         _put_setting(conn, k, v)
         cfg[k] = v
@@ -390,7 +403,7 @@ def parser_test(conn, d, tz):
         if not re.search(rb"^Subject:", raw, re.M | re.I):
             raise AdminError("Chýba predmet – vyplňte pole Predmet alebo vložte celý e-mail aj s hlavičkami (Subject: …)")
     msg = parsers.read_message(raw)
-    out = {"subject": msg["subject"], "kind": parsers.detect_kind(msg), "parsed": None, "result": None, "reason": None, "events": []}
+    out = {"subject": msg["subject"], "kind": parsers.detect_kind(msg, ingest.t3c_senders(conn)), "parsed": None, "result": None, "reason": None, "events": []}
     try:
         p = parsers.parse(out["kind"], msg["subject"], msg["body"])
         out["parsed"] = {k: (v if not isinstance(v, (list, tuple, set)) else list(v)) for k, v in p.items()}

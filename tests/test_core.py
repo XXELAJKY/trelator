@@ -701,3 +701,31 @@ def test_windows_scripts_are_ascii_and_installer_present():
     for f in list((root / "scripts").glob("*.ps1")) + list((root / "scripts").glob("*.cmd")) + [root / "installer" / "TeleradMonitor.iss"]:
         f.read_bytes().decode("ascii") if f.name != "build.ps1" and f.name != "check-env.ps1" and f.name != "run-dev.ps1" and f.name != "test.ps1" else None
     assert "service-install.ps1" in (root / "installer" / "TeleradMonitor.iss").read_text()
+
+
+def test_excluded_modalities_and_scope_and_senders(conn):
+    from teleradmon import admin
+    ingest.ingest(conn, mail("ePACS notifikace", ep(), 20, frm=EPF)); ingest.ingest(conn, mail(SUB.format("odoslaná pre"), T3, 21))
+    ad = mk(conn, "admin"); kw = dict(period="custom", start="2026-11-27", end="2026-11-27")
+    a = stats.overview(conn, ad, **kw); names = dict(a["modalities"])
+    assert "MR" in names and "SR" not in names and "Lekárske správy" not in names and "PR" in names     # predvolene vynechané DOC, SR, Lekárske správy
+    cfg = {"timezone": "Europe/Bratislava", "imap_poll_seconds": 60, "imap_archive_folder": "x", "retention_days": 0}
+    admin.save_settings(conn, cfg, {"excluded_modalities": "DOC, Lekárske správy"})                      # SR sa už počíta, diakritika/veľkosť nezáleží
+    assert "SR" in dict(stats.overview(conn, ad, **kw)["modalities"])
+    admin.save_settings(conn, cfg, {"excluded_modalities": "lekarske SPRAVY, mr"})
+    m = dict(stats.overview(conn, ad, **kw)["modalities"]); assert "MR" not in m and "Lekárske správy" not in m and "SR" in m
+    # rozsah pracovísk
+    al, own, fo = (stats.overview(conn, ad, scope=s, **kw) for s in ("ALL", "OWN", "FOREIGN"))
+    ids = lambda r: sorted(x["id"] for x in r["rows"])
+    assert ids(own) + ids(fo) == sorted(ids(al)) or sorted(ids(own) + ids(fo)) == ids(al)
+    assert all(x["own"] for x in own["rows"]) and not any(x["own"] for x in fo["rows"])
+    tot = lambda r: r["kpi"]["sent"]["total"] + r["kpi"]["recv"]["total"]
+    assert tot(own) + tot(fo) == tot(al) and al["kpi"]["own"]["s"] + al["kpi"]["foreign"]["s"] == al["kpi"]["sent"]["total"]
+    with pytest.raises(ValueError): stats.overview(conn, ad, scope="X", **kw)
+    # odosielatelia T3C v nastaveniach
+    other = mail("Nieco", T3, 22, frm="noreply@ina-domena.sk")
+    assert parsers.detect_kind(parsers.read_message(other), ingest.t3c_senders(conn)) == "EPACS"
+    admin.save_settings(conn, cfg, {"t3c_senders": ["tatramed.sk", "ina-domena.sk"]})
+    assert parsers.detect_kind(parsers.read_message(other), ingest.t3c_senders(conn)) == "T3C"
+    with pytest.raises(admin.AdminError): admin.save_settings(conn, cfg, {"t3c_senders": " , "})
+    assert admin.get_settings(conn, cfg)["t3c_senders"] == ["tatramed.sk", "ina-domena.sk"]

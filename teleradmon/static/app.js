@@ -13,7 +13,7 @@ function h(tag, a, ...kids) {
 }
 const nf = new Intl.NumberFormat("sk-SK");
 const fmt = (n) => (n == null ? "N/A" : nf.format(n));
-const S = { me: null, period: "today", system: "ALL", compare: false, q: "", ov: null, route: "overview", inst: null, dir: "", day: "" };
+const S = { me: null, period: "today", system: "ALL", scope: "ALL", compare: false, q: "", ov: null, route: "overview", inst: null, dir: "", day: "" };
 
 async function api(path, opt = {}) {
   const r = await fetch(path, { credentials: "same-origin", ...opt, headers: { "X-Requested-With": "telerad", "Content-Type": "application/json" } });
@@ -44,7 +44,7 @@ function login() {
 }
 
 async function loadOv() {
-  const q = new URLSearchParams({ period: S.period, system: S.system, compare: S.compare ? "1" : "0" });
+  const q = new URLSearchParams({ period: S.period, system: S.system, scope: S.scope, compare: S.compare ? "1" : "0" });
   S.ov = await api("/api/overview?" + q);
 }
 const reload = async () => { try { await loadOv(); } catch (e) { alert(e.message); } render(); };
@@ -54,6 +54,7 @@ const delta = (d) => d == null ? null : h("div", { class: d >= 0 ? "up" : "down"
 
 function overview() {
   const o = S.ov, k = o.kpi, rows = o.rows.filter((r) => !S.q || r.name.toLowerCase().includes(S.q.toLowerCase()));
+  const split = (a, b) => S.scope === "ALL" && b ? `  ·  naše: ${fmt(a)}  |  cudzie: ${fmt(b)}` : "";
   const kp = (t, v, sub, d) => h("div", { class: "card kpi" }, h("div", { class: "lab" }, t), h("div", { class: "v" }, v), h("div", { class: "s" }, sub, S.compare ? delta(d) : null));
   const max = Math.max(10, ...o.trend.map((t) => Math.max(t.sent, t.recv)));
   const wd = ["Ne", "Po", "Ut", "St", "Št", "Pi", "So"];
@@ -66,13 +67,14 @@ function overview() {
   const bad = o.rows.filter((r) => !r.healthy);
   return h("div", {},
     h("div", { class: "bar" }, h("span", { class: "lab" }, "Obdobie"), toolbar(PERIODS, S.period, (v) => { S.period = v; reload(); }), h("span", { class: "sep" }),
-      h("span", { class: "lab" }, "Systém"), toolbar(SYSTEMS, S.system, (v) => { S.system = v; reload(); })),
+      h("span", { class: "lab" }, "Systém"), toolbar(SYSTEMS, S.system, (v) => { S.system = v; reload(); }), h("span", { class: "sep" }),
+      h("span", { class: "lab" }, "Pracoviská"), toolbar([["ALL", "Všetky"], ["OWN", "Naše"], ["FOREIGN", "Cudzie"]], S.scope, (v) => { S.scope = v; reload(); })),
     h("div", { class: "content" },
       bad.map((r) => h("div", { class: "note n-warn" }, h("b", {}, r.name + ":"), " schránku sa nepodarilo prihlásiť – ", r.poll_error)),
       h("label", { style: { display: "flex", gap: "10px", alignItems: "center" } }, h("input", { type: "checkbox", checked: S.compare || null, on: { change: (e) => { S.compare = e.target.checked; reload(); } } }), "Porovnať s rovnakým obdobím minulého roka"),
       h("div", { class: "kpis" },
-        kp("Odoslané štúdie", fmt(k.sent.total), `ePACS: ${fmt(k.sent.epacs)}  |  T3C: ${fmt(k.sent.t3c)}`, k.sent.delta_pct),
-        kp("Prijaté / Stiahnuté", fmt(k.recv.total), `ePACS: ${fmt(k.recv.epacs)}  |  T3C: ${fmt(k.recv.t3c)}`, k.recv.delta_pct),
+        kp("Odoslané štúdie", fmt(k.sent.total), `ePACS: ${fmt(k.sent.epacs)}  |  T3C: ${fmt(k.sent.t3c)}` + split(k.own.s, k.foreign.s), k.sent.delta_pct),
+        kp("Prijaté / Stiahnuté", fmt(k.recv.total), `ePACS: ${fmt(k.recv.epacs)}  |  T3C: ${fmt(k.recv.t3c)}` + split(k.own.r, k.foreign.r), k.recv.delta_pct),
         kp("Série / Snímky", fmt(k.series) + " / " + fmt(k.images), "Len ePACS", k.series_delta_pct),
         kp("Chybové prenosy", fmt(k.errors), `Len ePACS · ${String(k.error_pct).replace(".", ",")} % prenosov`, null)),
       h("div", { class: "grid3" },

@@ -10,6 +10,15 @@ def get_setting(conn, key, default):
     r = conn.execute("SELECT value FROM settings WHERE key=?", (key,)).fetchone()
     return json.loads(r[0]) if r else default
 
+DEFAULT_EXCLUDED_MODALITIES = ["DOC", "SR", "Lekárske správy"]     # nie sú zobrazovacie vyšetrenia, zo štatistík modalít sa vynechávajú
+DEFAULT_T3C_SENDERS = ["tatramed.sk"]                              # odosielateľ, podľa ktorého sa e-mail považuje za T3C
+
+def excluded_modalities(conn):
+    return {norm(m) for m in get_setting(conn, "excluded_modalities", DEFAULT_EXCLUDED_MODALITIES)}
+
+def t3c_senders(conn):
+    return [x.lower() for x in get_setting(conn, "t3c_senders", DEFAULT_T3C_SENDERS)]
+
 def norm(s):
     s = unicodedata.normalize("NFKD", (s or "").lower())
     s = "".join(c for c in s if not unicodedata.combining(c))
@@ -59,7 +68,7 @@ def _process(conn, raw_id, sha, msg, received, tz):
         conn.commit()
         return status
 
-    kind = parsers.detect_kind(msg)
+    kind = parsers.detect_kind(msg, t3c_senders(conn))
     try:
         p = parsers.parse(kind, msg["subject"], msg["body"])
     except parsers.ParseError as e:
