@@ -19,6 +19,8 @@ def excluded_modalities(conn):
 def t3c_senders(conn):
     return [x.lower() for x in get_setting(conn, "t3c_senders", DEFAULT_T3C_SENDERS)]
 
+AUTOREPLY = re.compile(r"\s*(automatick|automatic reply|autoreply|auto-reply|out of office|mimo kancel|undeliverable|delivery status|nedoru[cč]iteln|read:|prečítané)", re.I)
+
 def norm(s):
     s = unicodedata.normalize("NFKD", (s or "").lower())
     s = "".join(c for c in s if not unicodedata.combining(c))
@@ -53,8 +55,8 @@ def ingest(conn, raw: bytes, tz: str = "Europe/Bratislava", mailbox_instance_id=
     received = msg["date"] or datetime.now(timezone.utc)
     if received.tzinfo is None:
         received = received.replace(tzinfo=timezone.utc)
-    raw_id = conn.execute("INSERT INTO raw_mails(instance_id,message_id,sha256,received_at,subject,body,status) VALUES(?,?,?,?,?,?,?)",
-                          (mailbox_instance_id, msg["message_id"], sha, received.isoformat(), msg["subject"], msg["body"], "new")).lastrowid
+    raw_id = conn.execute("INSERT INTO raw_mails(instance_id,message_id,sha256,received_at,subject,body,status,from_addr) VALUES(?,?,?,?,?,?,?,?)",
+                          (mailbox_instance_id, msg["message_id"], sha, received.isoformat(), msg["subject"], msg["body"], "new", (msg.get("from") or "")[:300])).lastrowid
 
     return _process(conn, raw_id, sha, msg, received, tz)
 
@@ -68,6 +70,8 @@ def _process(conn, raw_id, sha, msg, received, tz):
         conn.commit()
         return status
 
+    if AUTOREPLY.match(msg["subject"] or ""):
+        return finish("ignored")                       # automatická odpoveď / doručenka – nie je notifikácia
     kind = parsers.detect_kind(msg, t3c_senders(conn))
     try:
         p = parsers.parse(kind, msg["subject"], msg["body"])
@@ -122,7 +126,7 @@ def reprocess_unmatched(conn, tz: str = "Europe/Bratislava") -> dict:
         except ValueError:
             received = datetime.now(timezone.utc)
         conn.execute("DELETE FROM unmatched WHERE id=?", (r["uid"],))
-        msg = {"subject": r["subject"] or "", "body": r["body"] or "", "from": "", "message_id": r["message_id"], "date": received}
+        msg = {"subject": r["subject"] or "", "body": r["body"] or "", "from": r["from_addr"] or "", "message_id": r["message_id"], "date": received}
         res = _process(conn, r["id"], r["sha256"], msg, received, tz)
         out[res if res in out else "event"] += 1
     return out

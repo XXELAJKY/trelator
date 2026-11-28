@@ -152,6 +152,7 @@ def make_handler(app: App):
                     elif path == "/api/admin/parser/test": r = admin.parser_test(app.conn, b, app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/assign": r = admin.assign_unmatched(app.conn, b.get("instance_id"), b.get("alias"), app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/reprocess": r = ingest.reprocess_unmatched(app.conn, app.cfg["timezone"])
+                    elif path == "/api/admin/unmatched/dismiss-junk": r = admin.dismiss_junk(app.conn)
                     elif path == "/api/admin/unmatched/dismiss": admin.dismiss_unmatched(app.conn, b.get("id")); r = {"ok": True}
                     elif path == "/api/admin/mailbox/save": r = {"id": admin.save_mailbox(app.conn, b)}
                     elif path == "/api/admin/mailbox/delete": admin.delete_mailbox(app.conn, b.get("id")); r = {"ok": True}
@@ -268,6 +269,13 @@ def make_handler(app: App):
             if path == "/api/admin/users":
                 if not c["users"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, admin.list_users(app.conn))
+            if path == "/api/admin/unmatched/detail":
+                if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                try: uid = int(q.get("id", ""))
+                except ValueError: return self._send(400, {"error": "chýba id"})
+                try:
+                    with app.lock: return self._send(200, admin.unmatched_detail(app.conn, uid))
+                except admin.AdminError as e: return self._send(e.code, {"error": str(e)})
             if path == "/api/unmatched":
                 if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, admin.list_unmatched(app.conn))

@@ -836,3 +836,19 @@ def test_readonly_mode_never_modifies_mailbox(conn, fakeimap):
     assert imap_poller.poll_and_record(conn, row(), cfg) == 1 and row()["last_uid"] == 2
     admin.save_mailbox(conn, {"id": mid, "name": "RO", "system": "T3C", "host": "imap.test", "username": "u", "since": "2026-10-01"})
     assert row()["last_uid"] == 0                                                          # zmena dátumu = čítať odznova (duplicity sa vyfiltrujú)
+
+
+def test_unmatched_detail_junk_and_autoreply(conn):
+    assert ingest.ingest(conn, mail("Automatická odpoveď: ePACS notifikace", "Som mimo", "ar1", frm=EPF)) == "ignored"
+    ingest.ingest(conn, mail("test", "ahoj", "jk1", frm=EPF))
+    ingest.ingest(conn, mail("ePACS notifikace", ep(uid="9.9", sender="x.test - X", receiver="y.test - Y"), "jk2", frm=EPF))
+    lst = admin.list_unmatched(conn)
+    cats = {u["subject"]: u["category"] for u in lst}
+    assert cats["test"] == "junk" and cats["ePACS notifikace"] == "workplace"
+    ws = [u for u in lst if u["category"] == "workplace"][0]
+    assert ws["sender"].startswith("x.test") and ws["receiver"].startswith("y.test") and ws["from"]
+    d = admin.unmatched_detail(conn, [u for u in lst if u["category"] == "junk"][0]["id"])
+    assert d["body"] == "ahoj" and d["subject"] == "test"
+    with pytest.raises(admin.AdminError): admin.unmatched_detail(conn, 99999)
+    assert admin.dismiss_junk(conn) == {"dismissed": 1}
+    assert [u["category"] for u in admin.list_unmatched(conn)] == ["workplace"]

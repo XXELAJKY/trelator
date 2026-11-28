@@ -60,6 +60,8 @@ def connect(path=None) -> sqlite3.Connection:
     for col, ddl in (("role", "TEXT NOT NULL DEFAULT 'marketing'"), ("prefix", "TEXT NOT NULL DEFAULT ''"), ("expires", "TEXT"), ("last_used", "TEXT")):
         if col not in tcols:
             c.execute(f"ALTER TABLE api_tokens ADD COLUMN {col} {ddl}")
+    if "from_addr" not in [r[1] for r in c.execute("PRAGMA table_info(raw_mails)")]:
+        c.execute("ALTER TABLE raw_mails ADD COLUMN from_addr TEXT NOT NULL DEFAULT ''")
     mcols = [r[1] for r in c.execute("PRAGMA table_info(mailboxes)")]
     for col, ddl in (("security", "TEXT NOT NULL DEFAULT 'ssl'"), ("tls_mode", "TEXT NOT NULL DEFAULT 'strict'"), ("ca_file", "TEXT NOT NULL DEFAULT ''"),
                      ("mode", "TEXT NOT NULL DEFAULT 'readonly'"), ("since", "TEXT NOT NULL DEFAULT ''"), ("last_uid", "INTEGER NOT NULL DEFAULT 0"), ("uidvalidity", "INTEGER NOT NULL DEFAULT 0")):

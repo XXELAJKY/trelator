@@ -144,29 +144,58 @@ function adminUnmatched() {
       catch (e) { msg.textContent = e.message; }
     };
 
-    const rowFor = (u) => {
+    const rowsOf = (cat) => rows.filter((u) => u.category === cat);
+    const detailRow = (u, cols) => {
+      const tr = h("tr", { class: "hide" }, h("td", { colspan: cols }, "Načítavam…"));
+      let loaded = false;
+      const toggle = async () => {
+        tr.classList.toggle("hide");
+        if (loaded || tr.classList.contains("hide")) return;
+        loaded = true;
+        try {
+          const d = await api("/api/admin/unmatched/detail?id=" + u.id);
+          tr.firstChild.replaceChildren(
+            h("div", { class: "mailhead" }, h("div", {}, h("b", {}, "Od: "), d.from || "(neuložené – staršia správa)"), h("div", {}, h("b", {}, "Predmet: "), d.subject || "(bez predmetu)"),
+              h("div", {}, h("b", {}, "Prijaté: "), d.received_at.slice(0, 16).replace("T", " ")), h("div", {}, h("b", {}, "Dôvod: "), d.reason || "")),
+            h("pre", { class: "mailbody" }, d.body || "(prázdne telo správy)"), d.truncated ? h("div", { class: "muted small" }, "Text je skrátený na 20 000 znakov.") : null);
+        } catch (e) { tr.firstChild.textContent = e.message; loaded = false; }
+      };
+      return { tr, toggle };
+    };
+    const tools = (u, toggle) => h("td", { class: "nowrap" }, h("button", { class: "btn", on: { click: toggle } }, "Zobraziť e-mail"), " ",
+      h("button", { class: "btn", title: "Zahodiť bez zaradenia", on: { click: () => run("/api/admin/unmatched/dismiss", { id: u.id }) } }, "Zahodiť"));
+    const head = (u) => [h("td", { class: "mono" }, u.received_at.slice(0, 16).replace("T", " ")), h("td", { class: "small" }, u.from || h("span", { class: "muted" }, "–")),
+      h("td", {}, h("span", { class: "badge b-info" }, u.type), " ", u.subject || h("span", { class: "muted" }, "(bez predmetu)"))];
+
+    const junkRow = (u) => { const d = detailRow(u, 5); return [h("tr", {}, ...head(u), h("td", {}, h("span", { class: "badge b-yellow" }, u.reason)), tools(u, d.toggle)), d.tr]; };
+
+    const wsRow = (u) => {
       const hasOwn = own.some((i) => i.type === u.type);
       const side = (label, text) => {
         if (!text) return h("div", { class: "form-row tight" }, h("span", { class: "badge b-neutral" }, label), h("span", { class: "muted" }, "(v e-maile nenájdené)"));
         const alias = h("input", { class: "inp", value: text, title: "Text, ktorý sa hľadá v e-maile – môže byť aj len doména, napr. pdg-liben.cz" });
         const ws = h("select", { class: "inp" }, own.filter((i) => i.type === u.type).map((i) => h("option", { value: i.id }, i.name)));
         const go = () => run("/api/admin/unmatched/assign", { instance_id: Number(ws.value), alias: alias.value });
-        return h("div", {}, h("div", { class: "form-row tight" }, h("span", { class: "badge b-info" }, label), h("b", { class: "mono" }, text)),
+        return h("div", { class: "sidebox" }, h("div", { class: "form-row tight" }, h("span", { class: "badge b-info" }, label), h("b", { class: "mono" }, text)),
           hasOwn ? h("div", { class: "form-row tight" }, "Naše pracovisko: ", ws, " alias: ", alias, h("button", { class: "btn pri", on: { click: go } }, "Priradiť")) : h("span", { class: "muted" }, "najprv pridajte pracovisko"));
       };
       const sides = u.type === "T3C" ? [side("INŠTITÚCIA", u.institution)] : [side("ODOSIELATEĽ", u.sender), side("PRÍJEMCA", u.receiver)];
-      return h("tr", {},
-        h("td", { class: "mono" }, u.received_at.slice(0, 16).replace("T", " ")),
-        h("td", {}, h("span", { class: "badge b-info" }, u.type), " ", u.subject),
-        h("td", {}, h("span", { class: "badge b-yellow" }, u.reason)),
-        h("td", {}, u.suggest.length ? sides : h("span", { class: "muted" }, "Z e-mailu sa nedá vyčítať odosielateľ ani príjemca – zahoďte, alebo upravte parser.")),
-        h("td", {}, h("button", { class: "btn", title: "Zahodiť bez zaradenia", on: { click: () => run("/api/admin/unmatched/dismiss", { id: u.id }) } }, "Zahodiť")));
+      const d = detailRow(u, 5);
+      return [h("tr", {}, ...head(u), h("td", {}, sides), tools(u, d.toggle)), d.tr];
     };
+
+    const table = (heads, body, empty) => h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, heads.map((x) => h("th", {}, x)))),
+      h("tbody", {}, body.length ? body : h("tr", {}, h("td", { colspan: heads.length, class: "empty" }, empty)))));
     const again = h("button", { class: "btn", on: { click: async () => { const r = await run("/api/admin/unmatched/reprocess", {}); if (r) done(r); } } }, "Znova spracovať všetky");
-    return [h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Nezaradené e-maily"),
-      h("div", { class: "cs" }, "Pri každej strane (odosielateľ / príjemca) vyberte naše pracovisko a alias. Alias môže byť aj len doména (napr. pdg-liben.cz). Ak sú obe strany naše, vznikne odoslaná aj prijatá udalosť. Po priradení sa všetky čakajúce e-maily spracujú znova."), info), again),
-      msg, h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Prijaté", "Predmet", "Dôvod", "Odosielateľ / príjemca → naše pracovisko", ""].map((x) => h("th", {}, x)))),
-        h("tbody", {}, rows.length ? rows.map(rowFor) : h("tr", {}, h("td", { colspan: 5, class: "empty" }, "Nič na zaradenie."))))))];
+    const junk = rowsOf("junk"), ws = rowsOf("workplace");
+    const killJunk = h("button", { class: "btn", on: { click: () => confirm("Zahodiť " + junk.length + " e-mailov, ktoré nie sú notifikácie?") && run("/api/admin/unmatched/dismiss-junk", {}) } }, "Zahodiť všetky (" + junk.length + ")");
+    return [
+      h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Čaká na zaradenie pracoviska (" + ws.length + ")"),
+        h("div", { class: "cs" }, "E-mail je notifikácia, ale ani odosielateľ, ani príjemca nie je v zozname našich pracovísk. Pri každej strane vyberte pracovisko a alias (môže byť aj len doména, napr. pdg-liben.cz). Ak sú obe strany naše, vznikne odoslaná aj prijatá udalosť. Cudzie pracoviská sa pridávať nemusia."), info), again),
+        msg, table(["Prijaté", "Od", "Predmet", "Odosielateľ / príjemca → naše pracovisko", ""], ws.flatMap(wsRow), "Nič na zaradenie.")),
+      h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Nie sú notifikácie (" + junk.length + ")"),
+        h("div", { class: "cs" }, "Správy, v ktorých sa nenašiel odosielateľ ani príjemca (testy, uvítacie správy, odpovede). Cez „Zobraziť e-mail“ si ich môžete pozrieť. Automatické odpovede sa ignorujú samé.")), junk.length ? killJunk : null),
+        table(["Prijaté", "Od", "Predmet", "Dôvod", ""], junk.flatMap(junkRow), "Nič."))];
   });
 }
 

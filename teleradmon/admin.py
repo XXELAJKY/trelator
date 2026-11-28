@@ -220,9 +220,14 @@ def save_user(conn, d, actor_id):
 
 
 # ---------------------------------------------------------------- nezaradené e-maily
+def _is_junk(reason):
+    """Chyba rozpoznania formátu (e-mail nie je notifikácia) – na rozdiel od „pracovisko nie je v zozname“."""
+    return str(reason or "").startswith(("ePACS: chýba pole", "T3C: predmet", "ePACS: chýba", "T3C: chýba"))
+
+
 def list_unmatched(conn):
     out = []
-    for r in conn.execute("SELECT u.id, u.reason, u.created_at, r.subject, r.body, r.received_at FROM unmatched u "
+    for r in conn.execute("SELECT u.id, u.reason, u.created_at, r.subject, r.body, r.received_at, r.from_addr FROM unmatched u "
                           "JOIN raw_mails r ON r.id=u.raw_id WHERE u.resolved=0 ORDER BY u.id DESC LIMIT 200"):
         kind, suggest, sender, receiver, institution = "EPACS", [], "", "", ""
         msg = {"subject": r["subject"] or "", "body": r["body"] or "", "from": ""}
@@ -236,8 +241,28 @@ def list_unmatched(conn):
             pass
         out.append({"id": r["id"], "reason": r["reason"], "created_at": r["created_at"], "subject": r["subject"],
                     "received_at": r["received_at"], "type": kind, "suggest": suggest,
-                    "sender": sender, "receiver": receiver, "institution": institution})
+                    "sender": sender, "receiver": receiver, "institution": institution,
+                    "from": r["from_addr"], "category": "junk" if _is_junk(r["reason"]) else "workplace"})
     return out
+
+
+def unmatched_detail(conn, uid):
+    r = conn.execute("SELECT u.id, u.reason, r.subject, r.body, r.received_at, r.from_addr FROM unmatched u JOIN raw_mails r ON r.id=u.raw_id WHERE u.id=?", (int(uid),)).fetchone()
+    if not r:
+        raise AdminError("Záznam neexistuje", 404)
+    body = r["body"] or ""
+    return {"id": r["id"], "reason": r["reason"], "subject": r["subject"], "from": r["from_addr"], "received_at": r["received_at"],
+            "body": body[:20000], "truncated": len(body) > 20000}
+
+
+def dismiss_junk(conn):
+    """Zahodí všetky nezaradené e-maily, ktoré nie sú notifikácie (nezhodný formát)."""
+    n = 0
+    for r in conn.execute("SELECT id, reason FROM unmatched WHERE resolved=0").fetchall():
+        if _is_junk(r["reason"]):
+            conn.execute("UPDATE unmatched SET resolved=1 WHERE id=?", (r["id"],)); n += 1
+    conn.commit()
+    return {"dismissed": n}
 
 
 def dismiss_unmatched(conn, uid):
