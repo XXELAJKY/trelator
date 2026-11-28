@@ -93,11 +93,14 @@ jobs:
         if: failure()
         shell: powershell
         run: |
+          $ErrorActionPreference = 'Continue'
           Write-Host "--- teleradmon.log"; Get-Content "$env:ProgramData\TeleradMonitor\logs\teleradmon.log" -Tail 30 -ErrorAction SilentlyContinue
           Write-Host "--- tls dir"; Get-ChildItem "$env:ProgramData\TeleradMonitor\tls" -ErrorAction SilentlyContinue | Format-Table Name,Length
           Write-Host "--- config"; Get-Content "$env:ProgramData\TeleradMonitor\config.json" -ErrorAction SilentlyContinue
-          Write-Host "--- curl"; curl.exe -vk --max-time 10 https://127.0.0.1:18447/api/health 2>&1 | Select-Object -First 25
-          Write-Host "--- python client"; .\.venv\Scripts\python.exe -c "import ssl,urllib.request;c=ssl.create_default_context();c.check_hostname=False;c.verify_mode=ssl.CERT_NONE;print(urllib.request.urlopen('https://127.0.0.1:18447/api/health',context=c).read())"
+          Write-Host "--- curl"; cmd /c "curl.exe -vk --max-time 10 https://127.0.0.1:18447/api/health 2>&1"
+          Write-Host "--- python client"; .\.venv\Scripts\python.exe -c "import ssl,urllib.request;c=ssl.create_default_context();c.check_hostname=False;c.verify_mode=ssl.CERT_NONE;print(urllib.request.urlopen('https://127.0.0.1:18447/api/health',context=c).read())" 2>&1 | Out-String
+          Write-Host "--- powershell client tls12"; try { [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }; (Invoke-WebRequest https://127.0.0.1:18447/api/health -UseBasicParsing).Content } catch { $_.Exception.ToString() }
+          Write-Host "--- listening"; Get-NetTCPConnection -LocalPort 18447 -ErrorAction SilentlyContinue | Format-Table State,OwningProcess
           Get-EventLog -LogName Application -Newest 8 -EntryType Error -ErrorAction SilentlyContinue | Format-List TimeGenerated,Source,Message
       - uses: actions/upload-artifact@v4
         with: { name: TeleradMonitor-Setup, path: installer/Output/TeleradMonitor-Setup-*.exe }
