@@ -39,3 +39,9 @@ IMAP poller (netestovaný proti reálnemu serveru).
 ## Chýba (ďalšie etapy)
 Parsery overiť na reálnych e-mailoch; Admin UI (pracoviská, aliasy, používatelia), LDAP, API tokeny a RSS,
 ranný e-mail report, Windows služba (pywin32), PyInstaller a Inno Setup inštalátor, zálohy.
+
+## Zálohy a TLS
+
+- **Zálohy:** denne (predvolene 02:15) sa spraví konzistentná kópia databázy do `backups` v dátovom priečinku (alebo do priečinka z obrazovky *Zálohy & TLS*), skontroluje sa integrita a ponechá sa zvolený počet záloh. Ručne: `TeleradMonitor.exe backup`. Obnova: zastaviť službu, zálohu skopírovať ako `telerad.db`, zmazať `telerad.db-wal` a `-shm`, spustiť službu. Zálohu je vhodné ukladať na iný disk alebo sieťovú cestu.
+- **TLS:** `TeleradMonitor.exe make-cert --name <meno servera> [--name <ďalšie meno alebo IP>]` vytvorí samopodpísaný certifikát v `tls\` (platí 825 dní) a pri ďalšom štarte pobeží HTTPS. Certifikát vlastnej CA nastavte v `config.json` (`tls_cert`, `tls_key`), má prednosť. Samopodpísaný certifikát treba na klientoch dôverovať.
+- **LDAP:** obrazovka *LDAP prihlásenie*, lokálne účty fungujú vždy.

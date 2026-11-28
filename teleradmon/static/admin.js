@@ -411,3 +411,37 @@ function adminLdap() {
         h("div", { class: "form-row" }, tu, tp, h("button", { class: "btn", on: { click: test } }, "Vyskúšať")), h("div", { class: "form-row" }, res))];
   });
 }
+
+/* ------------------------------------------------------- Zálohy & TLS */
+let BACKUP_FLASH = "";
+function adminBackup() {
+  return selfRefreshing(async (reload) => {
+    const d = await api("/api/admin/backup");
+    const c = d.config, st = d.state, t = d.tls;
+    const msg = h("div", { class: "err" }), ok = h("div", { class: "okmsg" }, BACKUP_FLASH); BACKUP_FLASH = "";
+    const en = h("input", { type: "checkbox", checked: c.enabled || null });
+    const tm = h("input", { class: "inp", type: "time", value: c.time }), keep = h("input", { class: "inp", type: "number", min: 1, max: 365, value: c.keep });
+    const dir = h("input", { class: "inp wide", value: c.dir, placeholder: "Predvolene priečinok backups v dátovom priečinku. Odporúča sa iný disk alebo sieťová cesta." });
+    const say = (m, bad) => { msg.textContent = bad ? m : ""; ok.textContent = bad ? "" : m; };
+    const save = async () => { try { await api("/api/admin/backup/save", { method: "POST", body: JSON.stringify({ enabled: en.checked, time: tm.value, keep: Number(keep.value), dir: dir.value }) }); BACKUP_FLASH = "Uložené."; await reload(); } catch (e) { say(e.message, true); } };
+    const now = async () => { say("Zálohujem…"); try { const r = await api("/api/admin/backup/run", { method: "POST", body: "{}" }); BACKUP_FLASH = "Záloha vytvorená: " + r.name; await reload(); } catch (e) { say(e.message, true); } };
+    const fmt = (iso) => iso ? new Date(iso).toLocaleString("sk-SK") : "";
+    const kb = (n) => (n / 1048576 >= 1 ? (n / 1048576).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1024)) + " kB");
+    const last = !st ? "Zatiaľ žiadna záloha." : st.ok === false ? "Posledná záloha zlyhala: " + st.error : "Posledná záloha: " + st.name + " (" + fmt(st.at) + ")";
+    const rows = d.backups.map((b) => h("tr", {}, h("td", { class: "mono" }, b.name), h("td", {}, fmt(b.mtime)), h("td", {}, kb(b.size))));
+    let tls;
+    if (!t.enabled) tls = h("div", { class: "err" }, "TLS nie je zapnuté, aplikácia beží cez nešifrované HTTP. Na serveri spusti: TeleradMonitor.exe make-cert --name <meno servera> a reštartuj službu.");
+    else if (t.error) tls = h("div", { class: "err" }, "Certifikát sa nedá prečítať: " + t.error);
+    else tls = h("div", {}, h("div", {}, "Subjekt: ", h("b", {}, t.subject)), h("div", { class: "muted small" }, "Mená: " + (t.names.join(", ") || "-") + " · platí do " + fmt(t.expires) + " (zostáva " + t.days_left + " dní)" + (t.self_signed ? " · samopodpísaný" : "")),
+      t.days_left < 30 ? h("div", { class: "err" }, "Certifikát čoskoro vyprší.") : "");
+    return [h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Zálohy databázy"),
+      h("div", { class: "cs" }, "Konzistentná záloha počas prevádzky, po zápise sa overí integrita. Staršie zálohy nad limit sa mažú. Priečinok: " + d.folder))),
+      h("div", { class: "form-row" }, h("label", { class: "inl" }, en, " Denná záloha"), h("label", { class: "inl" }, "o ", tm), h("label", { class: "inl" }, "uchovať ", keep, " záloh")),
+      h("div", { class: "form-row" }, dir), h("div", { class: "form-row" }, h("button", { class: "btn pri", on: { click: save } }, "Uložiť"), h("button", { class: "btn", on: { click: now } }, "Zálohovať teraz")),
+      h("div", { class: "form-row col" }, msg, ok, h("div", { class: "muted small" }, last)),
+      rows.length ? h("table", { class: "tbl" }, h("thead", {}, h("tr", {}, h("th", {}, "Súbor"), h("th", {}, "Vytvorená"), h("th", {}, "Veľkosť"))), h("tbody", {}, rows)) : "",
+      h("div", { class: "form-row" }, h("span", { class: "muted small" }, "Obnova: " + d.restore))),
+      h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Šifrovanie (TLS) na porte 8445"),
+        h("div", { class: "cs" }, "Certifikát vlastnej CA nastav v config.json (tls_cert, tls_key). Bez toho sa použije certifikát z príkazu make-cert."))), h("div", { class: "form-row col" }, tls))];
+  });
+}

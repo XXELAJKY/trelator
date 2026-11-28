@@ -609,3 +609,63 @@ def test_parser_real_world_shapes():
           "Modality: MR, PR, SR, Lekárske správy\nČas štúdie: 12.10.2026 17:05:48\n")
     r = parsers.parse("T3C", "T3C: Štúdia B***/12.10.2026 odoslaná pre NsP Testovo", t3)
     assert r["stage"] == "SENT" and r["institution"] == "NsP Testovo" and "Lekárske správy" in r["modalities"]
+
+
+def test_backup_run_rotation_and_tick(conn, tmp_path, monkeypatch):
+    from teleradmon import backup
+    import sqlite3, datetime as dt
+    monkeypatch.setenv("TELERADMON_DATA", str(tmp_path))
+    backup.save_config(conn, {"keep": 2, "dir": str(tmp_path / "zal"), "time": "00:00"})
+    with pytest.raises(backup.BackupError): backup.save_config(conn, {"time": "25:00"})
+    with pytest.raises(backup.BackupError): backup.save_config(conn, {"keep": 0})
+    names = []
+    for i in range(3):
+        n = backup.run(conn, "Europe/Bratislava"); names.append(n)
+        # meno obsahuje sekundy; zosunieme ho dozadu, aby sa tri zálohy za sekundu nezlúčili
+        f = tmp_path / "zal" / n; f.rename(tmp_path / "zal" / f"telerad-20200101-00000{i}.db"); 
+    assert [b["name"] for b in backup.list_backups(conn)] == ["telerad-20200101-000002.db", "telerad-20200101-000001.db"]
+    n = backup.run(conn, "Europe/Bratislava")
+    assert len(backup.list_backups(conn)) == 2                                         # rotácia na 2 kusy
+    c2 = sqlite3.connect(str(tmp_path / "zal" / n)); assert c2.execute("SELECT COUNT(*) FROM instances").fetchone()[0] == conn.execute("SELECT COUNT(*) FROM instances").fetchone()[0]
+    # plánovač: dnes už raz bežal -> druhýkrát nič
+    backup.tick(conn, "Europe/Bratislava"); first = backup.state(conn); assert first["ok"] and first["day"]
+    backup.tick(conn, "Europe/Bratislava"); assert backup.state(conn) == first          # dnes už raz bežala
+
+
+def test_backup_tick_failure_backs_off(conn, tmp_path, monkeypatch):
+    from teleradmon import backup
+    monkeypatch.setenv("TELERADMON_DATA", str(tmp_path))
+    backup.save_config(conn, {"time": "00:00", "dir": str(tmp_path / "zal")})
+    calls = []
+    monkeypatch.setattr(backup, "run", lambda *a, **k: (calls.append(1), (_ for _ in ()).throw(backup.BackupError("disk plný")))[1])
+    backup.tick(conn, "Europe/Bratislava"); backup.tick(conn, "Europe/Bratislava")
+    assert len(calls) == 1 and backup.state(conn)["ok"] is False                       # po chybe sa 10 min neopakuje
+
+
+def test_make_cert_and_https_serves(tmp_path, monkeypatch):
+    import ssl
+    from teleradmon import backup, config
+    monkeypatch.setenv("TELERADMON_DATA", str(tmp_path))
+    c, k = backup.make_cert(["telerad.test", "127.0.0.1"])
+    with pytest.raises(backup.BackupError): backup.make_cert(["x"])                    # neprepíše existujúci
+    cfg = config.load(); cfg["port"] = 0; cfg["bind"] = "127.0.0.1"
+    info = backup.cert_info(cfg); assert info["enabled"] and info["self_signed"] and "telerad.test" in info["names"] and info["days_left"] > 700
+    app = server.App(cfg, db.connect(":memory:")); assert app.tls
+    srv = server.serve(app); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    try:
+        ctx = ssl.create_default_context(cafile=c)
+        r = urllib.request.urlopen(f"https://127.0.0.1:{srv.server_address[1]}/api/health", context=ctx)
+        assert r.status == 200 and "max-age" in r.headers["Strict-Transport-Security"]
+    finally: srv.shutdown()
+
+
+def test_web_backup_endpoints(web):
+    jar = http.cookiejar.CookieJar()
+    assert call(web, "/api/login", {"username": "admin", "password": "admin"}, jar)[0] == 200
+    st, d, _ = call(web, "/api/admin/backup", jar=jar); assert st == 200 and d["tls"]["enabled"] is False and d["config"]["keep"] == 14
+    assert call(web, "/api/admin/backup/save", {"keep": 5}, jar)[0] == 200
+    assert call(web, "/api/admin/backup/save", {"time": "zle"}, jar)[0] == 400
+    st, r, _ = call(web, "/api/admin/backup/run", {}, jar); assert st == 200 and r["name"].startswith("telerad-")
+    assert call(web, "/api/admin/backup", jar=jar)[1]["backups"][0]["name"] == r["name"]
+    j2 = http.cookiejar.CookieJar(); assert call(web, "/api/login", {"username": "ekonom", "password": "ekonom"}, j2)[0] == 200
+    assert call(web, "/api/admin/backup", jar=j2)[0] == 403

@@ -4,7 +4,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-from . import db, security, rbac, stats, config, admin, ingest, tokens, report, ldap_auth, __version__
+from . import db, security, rbac, stats, config, admin, ingest, tokens, report, ldap_auth, backup, __version__
 
 log = logging.getLogger("teleradmon.web")
 STATIC = Path(__file__).parent / "static"
@@ -31,7 +31,9 @@ class App:
         self.cfg = cfg
         self.conn = conn or db.connect()
         self.lock = threading.Lock()        # jedno spojenie SQLite zdieľané vláknami
-        self.tls = bool(cfg.get("tls_cert"))
+        cp, kp = backup.cert_paths(cfg)
+        self.tls = bool(cp)
+        if cp: cfg["tls_cert"], cfg["tls_key"] = cp, kp
 
 def make_handler(app: App):
     class H(BaseHTTPRequestHandler):
@@ -140,6 +142,8 @@ def make_handler(app: App):
                     elif path == "/api/admin/token/revoke": tokens.revoke(app.conn, b.get("id")); r = {"ok": True}
                     elif path == "/api/admin/report/save": report.save_config(app.conn, b); r = {"ok": True}
                     elif path == "/api/admin/report/send": r = {}
+                    elif path == "/api/admin/backup/save": backup.save_config(app.conn, b); r = {"ok": True}
+                    elif path == "/api/admin/backup/run": r = {}
                     elif path == "/api/admin/ldap/save": ldap_auth.save_config(app.conn, b); r = {"ok": True}
                     elif path == "/api/admin/ldap/test": r = {}
                     elif path == "/api/admin/parser/test": r = admin.parser_test(app.conn, b, app.cfg["timezone"])
@@ -158,6 +162,8 @@ def make_handler(app: App):
                 if path == "/api/admin/ldap/test":                            # sieť mimo zámku
                     with app.lock: lcfg = ldap_auth.get_config(app.conn)
                     r = ldap_auth.test(lcfg, b.get("username"), b.get("password"))
+                if path == "/api/admin/backup/run":                        # mimo zámku, vlastné spojenie
+                    r = {"name": backup.run(db.connect(), app.cfg["timezone"])}
                 if path == "/api/admin/report/send":                       # mimo zámku
                     to = [str(b["to"]).strip()] if b.get("to") else None
                     if to and not report.EMAIL.match(to[0]): raise admin.AdminError("Neplatná e-mailová adresa")
@@ -166,6 +172,8 @@ def make_handler(app: App):
                 return self._send(200, r)
             except (admin.AdminError, tokens.TokenError) as e:
                 return self._send(e.code, {"error": e.msg})
+            except backup.BackupError as e:
+                return self._send(e.code, {"error": str(e)})
             except (report.ReportError, ldap_auth.LdapError) as e:
                 return self._send(502, {"error": str(e)})
             except (TypeError, ValueError):
@@ -232,6 +240,11 @@ def make_handler(app: App):
             if path == "/api/admin/settings":
                 if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, admin.get_settings(app.conn, app.cfg))
+            if path == "/api/admin/backup":
+                if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                with app.lock:
+                    return self._send(200, {"config": backup.get_config(app.conn), "backups": backup.list_backups(app.conn), "state": backup.state(app.conn),
+                                            "folder": str(backup.folder(backup.get_config(app.conn))), "restore": backup.restore_instructions(), "tls": backup.cert_info(app.cfg)})
             if path == "/api/admin/ldap":
                 if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, ldap_auth.public(app.conn))

@@ -13,7 +13,7 @@ $py = Join-Path $root '.venv\Scripts\python.exe'
 if (-not $SkipTests) { & $py -m pytest -q tests; if ($LASTEXITCODE -ne 0) { throw "Testy zlyhali - kompilacia zastavena." } }
 & $py -m PyInstaller --noconfirm --clean --onefile --name TeleradMonitor `
     --add-data "teleradmon\static;teleradmon\static" `
-    --collect-data tzdata --hidden-import win32timezone --hidden-import keyring.backends.Windows `
+    --collect-data tzdata --hidden-import win32timezone --hidden-import keyring.backends.Windows --hidden-import ldap3 --hidden-import cryptography `
     run_teleradmon.py
 if ($LASTEXITCODE -ne 0) { throw "PyInstaller zlyhal." }
 Write-Host "Hotovo: dist\TeleradMonitor.exe" -ForegroundColor Green

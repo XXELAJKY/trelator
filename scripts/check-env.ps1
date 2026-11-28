@@ -57,7 +57,7 @@ if ($py -and -not (Test-Path $vpy) -and $Fix) {
 }
 if (Test-Path $vpy) {
     Ok ".venv existuje"
-    $need = @{ 'PyInstaller' = 'pyinstaller'; 'win32service' = 'pywin32'; 'keyring' = 'keyring'; 'pytest' = 'pytest'; 'tzdata' = 'tzdata' }
+    $need = @{ 'PyInstaller' = 'pyinstaller'; 'win32service' = 'pywin32'; 'keyring' = 'keyring'; 'pytest' = 'pytest'; 'tzdata' = 'tzdata'; 'ldap3' = 'ldap3'; 'cryptography' = 'cryptography' }
     $absent = @()
     foreach ($k in $need.Keys) {
         & $vpy -c "import importlib.util,sys;sys.exit(0 if importlib.util.find_spec('$k') else 1)" 2>$null
