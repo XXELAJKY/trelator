@@ -115,8 +115,8 @@ Ok "sluzba nainstalovana (automaticky start, pri chybe sa sama restartuje)"
 if ($Firewall) {
     $rule = "TeleradMonitor $($cfg['port'])"
     Get-NetFirewallRule -DisplayName $rule -ErrorAction SilentlyContinue | Remove-NetFirewallRule
-    New-NetFirewallRule -DisplayName $rule -Direction Inbound -Protocol TCP -LocalPort ([int]$cfg['port']) -Action Allow -Profile Domain,Private | Out-Null
-    Ok "firewall: povoleny prichodzi TCP $($cfg['port']) (profily Domain, Private)"
+    New-NetFirewallRule -DisplayName $rule -Direction Inbound -Protocol TCP -LocalPort ([int]$cfg['port']) -Action Allow -Profile Any | Out-Null
+    Ok "firewall: povoleny prichodzi TCP $($cfg['port']) (vsetky profily)"
 }
 
 # 11) start + overenie

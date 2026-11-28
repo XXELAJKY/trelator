@@ -25,7 +25,7 @@ CloseApplications=no
 
 [Tasks]
 Name: "service"; Description: "Nainstalovat a spustit Windows sluzbu (automaticky start)"; Flags: checkedonce
-Name: "firewall"; Description: "Povolit prichodzie spojenia v branke firewall (profily Domain a Private)"; Flags: checkedonce
+Name: "firewall"; Description: "Povolit prichodzie spojenia v branke firewall (vsetky profily vratane Public)"; Flags: checkedonce
 
 [Files]
 Source: "..\dist\TeleradMonitor.exe"; DestDir: "{app}"; Flags: ignoreversion
