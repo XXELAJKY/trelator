@@ -125,9 +125,10 @@ if (-not $NoStart) {
     & $Exe service start; if ($LASTEXITCODE -ne 0) { Fail "Sluzbu sa nepodarilo spustit (pozrite $DataDir\logs\teleradmon.log)" }
         $url = "${scheme}://127.0.0.1:$($cfg['port'])/api/health"
     $okh = $false
+if (-not ('TrustAll' -as [type])) { Add-Type -TypeDefinition 'using System.Net; using System.Net.Security; using System.Security.Cryptography.X509Certificates; public static class TrustAll { public static bool Ok(object s, X509Certificate c, X509Chain h, SslPolicyErrors e) { return true; } public static void Enable() { ServicePointManager.ServerCertificateValidationCallback = new RemoteCertificateValidationCallback(Ok); } }' }
     for ($i = 0; $i -lt 15 -and -not $okh; $i++) {
         try {
-            if ($scheme -eq 'https') { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+            if ($scheme -eq 'https') { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [TrustAll]::Enable() }
             $r = Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 5; $okh = ($r.StatusCode -eq 200)
         } catch { Start-Sleep 1 }
     }

@@ -82,7 +82,9 @@ jobs:
           }
           $exe = "$dir\TeleradMonitor.exe"
           if ((& $exe service status) -ne 'RUNNING') { Write-Host "sluzba nebezi"; Get-Content "$env:ProgramData\TeleradMonitor\logs\teleradmon.log" -Tail 40 -ErrorAction SilentlyContinue; exit 1 }
-          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; $null = 1
+          if (-not ('TrustAll' -as [type])) { Add-Type -TypeDefinition 'using System.Net; using System.Net.Security; using System.Security.Cryptography.X509Certificates; public static class TrustAll { public static bool Ok(object s, X509Certificate c, X509Chain h, SslPolicyErrors e) { return true; } public static void Enable() { ServicePointManager.ServerCertificateValidationCallback = new RemoteCertificateValidationCallback(Ok); } }' }
+          [TrustAll]::Enable()
           $r = Invoke-WebRequest https://127.0.0.1:18447/api/health -UseBasicParsing; Write-Host $r.Content
           $u = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/LOG=$PWD\unins.log" -PassThru
           [void]$u.WaitForExit(120000)
@@ -99,7 +101,7 @@ jobs:
           Write-Host "--- config"; Get-Content "$env:ProgramData\TeleradMonitor\config.json" -ErrorAction SilentlyContinue
           Write-Host "--- curl"; cmd /c "curl.exe -vk --max-time 10 https://127.0.0.1:18447/api/health 2>&1"
           Write-Host "--- python client"; .\.venv\Scripts\python.exe -c "import ssl,urllib.request;c=ssl.create_default_context();c.check_hostname=False;c.verify_mode=ssl.CERT_NONE;print(urllib.request.urlopen('https://127.0.0.1:18447/api/health',context=c).read())" 2>&1 | Out-String
-          Write-Host "--- powershell client tls12"; try { [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }; (Invoke-WebRequest https://127.0.0.1:18447/api/health -UseBasicParsing).Content } catch { $_.Exception.ToString() }
+          Write-Host "--- powershell client tls12"; try { [Net.ServicePointManager]::SecurityProtocol = 'Tls12'; (Invoke-WebRequest https://127.0.0.1:18447/api/health -UseBasicParsing).Content } catch { $_.Exception.ToString() }
           Write-Host "--- listening"; Get-NetTCPConnection -LocalPort 18447 -ErrorAction SilentlyContinue | Format-Table State,OwningProcess
           Get-EventLog -LogName Application -Newest 8 -EntryType Error -ErrorAction SilentlyContinue | Format-List TimeGenerated,Source,Message
       - uses: actions/upload-artifact@v4
