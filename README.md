@@ -45,3 +45,12 @@ ranný e-mail report, Windows služba (pywin32), PyInstaller a Inno Setup inšta
 - **Zálohy:** denne (predvolene 02:15) sa spraví konzistentná kópia databázy do `backups` v dátovom priečinku (alebo do priečinka z obrazovky *Zálohy & TLS*), skontroluje sa integrita a ponechá sa zvolený počet záloh. Ručne: `TeleradMonitor.exe backup`. Obnova: zastaviť službu, zálohu skopírovať ako `telerad.db`, zmazať `telerad.db-wal` a `-shm`, spustiť službu. Zálohu je vhodné ukladať na iný disk alebo sieťovú cestu.
 - **TLS:** `TeleradMonitor.exe make-cert --name <meno servera> [--name <ďalšie meno alebo IP>]` vytvorí samopodpísaný certifikát v `tls\` (platí 825 dní) a pri ďalšom štarte pobeží HTTPS. Certifikát vlastnej CA nastavte v `config.json` (`tls_cert`, `tls_key`), má prednosť. Samopodpísaný certifikát treba na klientoch dôverovať.
 - **LDAP:** obrazovka *LDAP prihlásenie*, lokálne účty fungujú vždy.
+
+## Windows služba a inštalátor
+
+- **Inštalátor:** `scripts\build.cmd` zostaví `dist\TeleradMonitor.exe` aj `installer\Output\TeleradMonitor-Setup-<verzia>.exe` (Inno Setup 6 sa v prípade potreby doinštaluje cez winget). Hotový inštalátor je aj v artefakte `TeleradMonitor-Setup` na GitHub Actions.
+- **Pri inštalácii** sa pýta na port, DNS meno servera a prvého administrátora. Vytvorí službu `TeleradMonitor` (automatický štart, pri páde sa sama reštartuje), samopodpísaný TLS certifikát a voliteľne pravidlo firewallu. Tichá inštalácia: `Setup.exe /VERYSILENT /TASKS=service,firewall /Port=8445 /Server=meno /Admin=meno /AdminPw=heslo`.
+- **Kontroly:** pred inštaláciou služby sa overí exe, zápis do dátového priečinka, či port nepoužíva iná aplikácia, a po štarte odpoveď aplikácie na `/api/health`.
+- **Dáta:** `%ProgramData%\TeleradMonitor` (databáza, `config.json`, `backups`, `tls`, `logs\teleradmon.log`). Odinštalovanie dáta nemaže. Zabalený exe používa tento priečinok aj pri ručných príkazoch, takže `backup.cmd`, `make-cert.cmd` a `create-admin.cmd` pracujú s tou istou databázou ako služba.
+- **Skripty** v `scripts\` (pre Windows, `.cmd` obalia `.ps1` bez ohľadu na Execution Policy): `service-install`, `service-uninstall`, `service-start`, `service-stop`, `service-restart`, `service-status`, `backup`, `make-cert`, `create-admin`. Inštalačné skripty si samy vyžiadajú práva správcu.
+- **Účet služby:** predvolene LocalSystem. Heslá k schránkam, SMTP a LDAP sa ukladajú do Windows Credential Manager pre účet, pod ktorým služba beží, preto účet služby po zadaní hesiel nemeňte.
