@@ -56,12 +56,13 @@ def install(data_dir=None, user=None, password=None):
     scm = _scm(ws.SC_MANAGER_ALL_ACCESS)
     try:
         h = ws.CreateService(scm, NAME, DISPLAY, ws.SERVICE_ALL_ACCESS, ws.SERVICE_WIN32_OWN_PROCESS, ws.SERVICE_AUTO_START,
-                             ws.SERVICE_ERROR_NORMAL, exe_command(), None, 0, None, user, password)
+                             ws.SERVICE_ERROR_NORMAL, exe_command(), None, 0, ["Tcpip"], user, password)
         try:
             ws.ChangeServiceConfig2(h, ws.SERVICE_CONFIG_DESCRIPTION, DESC)
-            ws.ChangeServiceConfig2(h, ws.SERVICE_CONFIG_DELAYED_AUTO_START_INFO, True)
+            ws.ChangeServiceConfig2(h, ws.SERVICE_CONFIG_DELAYED_AUTO_START_INFO, False)   # štart hneď po naštartovaní Windowsu
             ws.ChangeServiceConfig2(h, ws.SERVICE_CONFIG_FAILURE_ACTIONS, {"ResetPeriod": 86400, "RebootMsg": "", "Command": "",
                 "Actions": [(ws.SC_ACTION_RESTART, 60000), (ws.SC_ACTION_RESTART, 60000), (ws.SC_ACTION_RESTART, 300000)]})
+            ws.ChangeServiceConfig2(h, ws.SERVICE_CONFIG_FAILURE_ACTIONS_FLAG, True)           # reštart aj keď sa služba skončí s chybovým kódom
         finally: ws.CloseServiceHandle(h)
     finally: ws.CloseServiceHandle(scm)
     k = winreg.CreateKey(winreg.HKEY_LOCAL_MACHINE, rf"SYSTEM\CurrentControlSet\Services\{NAME}")
@@ -120,9 +121,15 @@ def setup_file_log():
 
 
 def run_as_service():
-    """Vstup pre SCM. Volá sa z `TeleradMonitor.exe service-run`."""
-    ws, wsu, sm, we, _, _ = _w32()
+    """Vstup pre SCM. Volá sa z `TeleradMonitor.exe service-run`. Všetko sa loguje do logs\\teleradmon.log od prvej sekundy."""
     os.environ.setdefault("TELERADMON_DATA", default_data_dir())
+    try: setup_file_log()
+    except Exception: pass
+    logging.info("service-run: štart procesu pid=%s exe=%s", os.getpid(), sys.executable)
+    try:
+        ws, wsu, sm, we, _, _ = _w32()
+    except Exception:
+        logging.exception("pywin32 sa nepodarilo načítať"); raise
 
     class Svc(wsu.ServiceFramework):
         _svc_name_ = NAME
@@ -130,26 +137,36 @@ def run_as_service():
         _svc_description_ = DESC
 
         def __init__(self, args):
-            super().__init__(args); self.stop_evt = threading.Event(); self.err = None
+            super().__init__(args); self.stop_evt = threading.Event(); self.ready = threading.Event(); self.err = None
 
         def SvcStop(self):
+            logging.info("SCM žiada zastavenie")
             self.ReportServiceStatus(ws.SERVICE_STOP_PENDING, waitHint=30000); self.stop_evt.set()
-            # poistka: ak sa čisté zastavenie do 25 s nepodarí, proces sa ukončí, aby služba nezostala visieť v stave "Zastavuje sa"
-            t = threading.Timer(25, lambda: (logging.error("zastavenie služby trvá príliš dlho, ukončujem proces"), os._exit(1)))
-            t.daemon = True; t.start()
+            def watchdog():                                # ak sa čisté zastavenie zasekne, proces sa ukončí natvrdo a SCM ho podľa nastavenia reštartuje
+                time.sleep(20); logging.error("čisté zastavenie trvá príliš dlho, ukončujem proces"); os._exit(1)
+            threading.Thread(target=watchdog, daemon=True).start()
+
+        def _pending(self):
+            while not self.ready.is_set() and not self.stop_evt.is_set():
+                self.ReportServiceStatus(ws.SERVICE_START_PENDING, waitHint=60000); self.ready.wait(3)
+
+        def _running(self, srv):
+            self.ready.set(); self.ReportServiceStatus(ws.SERVICE_RUNNING); logging.info("Služba beží")
 
         def SvcDoRun(self):
+            self.ReportServiceStatus(ws.SERVICE_START_PENDING, waitHint=60000)          # hneď, aby SCM nevyhlásil časový limit
+            threading.Thread(target=self._pending, daemon=True).start()
             try:
-                setup_file_log()
+                logging.info("Služba sa spúšťa (PID %s)", os.getpid())
                 from . import config, runner
                 cfg = config.load()
-                self.ReportServiceStatus(ws.SERVICE_START_PENDING, waitHint=60000)
-                runner.run_server(cfg, self.stop_evt, on_ready=lambda s: self.ReportServiceStatus(ws.SERVICE_RUNNING))
+                runner.run_server(cfg, self.stop_evt, on_ready=self._running)
             except (Exception, SystemExit) as e:
-                logging.exception("služba zlyhala pri štarte"); self.err = e
+                logging.exception("služba zlyhala pri štarte"); self.err = e; self.ready.set()
                 sm.LogErrorMsg(f"{NAME}: {e}")
                 self.ReportServiceStatus(ws.SERVICE_STOPPED, win32ExitCode=1)       # SCM uvidí chybu a použije reštart podľa nastavenia
                 return
+            logging.info("Služba zastavená")
             self.ReportServiceStatus(ws.SERVICE_STOPPED)
 
     sm.Initialize(); sm.PrepareToHostSingle(Svc); sm.StartServiceCtrlDispatcher()

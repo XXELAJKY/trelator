@@ -28,8 +28,7 @@ def data_dir() -> Path:
     d.mkdir(parents=True, exist_ok=True)
     return d
 
-def local_addresses() -> set:
-    """IPv4 adresy a mená tohto servera (pre povolené Host hlavičky a TLS certifikát). Chyby zisťovania sa ignorujú."""
+def _local_addresses_raw() -> set:
     import socket
     out = set()
     try:
@@ -42,7 +41,18 @@ def local_addresses() -> set:
             out.add(info[4][0])
     except OSError:
         pass
-    return {x for x in out if x and not x.startswith("169.254.") and x != "0.0.0.0"}
+    return out
+
+def local_addresses(timeout=3.0) -> set:
+    """IPv4 adresy a mená tohto servera (pre povolené Host hlavičky a TLS certifikát).
+    Zisťovanie môže pri štarte systému (ešte bez DNS) trvať dlho, preto má časový limit; po jeho uplynutí sa vráti, čo sa stihlo."""
+    import threading
+    box = set()
+    def work():
+        try: box.update(_local_addresses_raw())
+        except Exception: pass
+    t = threading.Thread(target=work, daemon=True); t.start(); t.join(timeout)
+    return {x for x in set(box) if x and not x.startswith("169.254.") and x != "0.0.0.0"}
 
 def load() -> dict:
     cfg = dict(DEFAULTS)

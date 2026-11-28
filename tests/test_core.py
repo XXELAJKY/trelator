@@ -782,6 +782,14 @@ def test_invalid_config_json_gives_clear_error(tmp_path, monkeypatch):
     monkeypatch.setenv("TELERADMON_DATA", str(tmp_path))
     (tmp_path / "config.json").write_text('{"port": 8445,\n "allowed_hosts": ["10.0.0.1"],\n}')
     with pytest.raises(SystemExit) as e: config.load()
-    assert "riadok 3" in str(e.value) and "config.json" in str(e.value)
+    assert ("riadok 2" in str(e.value) or "riadok 3" in str(e.value)) and "config.json" in str(e.value)   # číslo riadku závisí od verzie Pythonu
     (tmp_path / "config.json").write_bytes(b'\xef\xbb\xbf{"port": 8446}')               # BOM z Poznámkového bloku
     assert config.load()["port"] == 8446
+
+
+def test_local_addresses_has_time_limit(monkeypatch):
+    import time
+    from teleradmon import config
+    monkeypatch.setattr(config, "_local_addresses_raw", lambda: time.sleep(30) or {"x"})
+    t = time.time(); r = config.local_addresses(timeout=0.3)
+    assert time.time() - t < 3 and r == set()
