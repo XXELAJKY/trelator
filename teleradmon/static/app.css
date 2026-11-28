@@ -62,3 +62,4 @@ td .inp:not(.wide){max-width:190px}
 .inp.narrow{width:90px}.okc{color:var(--ok)}.errc{color:var(--err)}.pad{padding:4px 18px}.stage{display:inline-block;min-width:170px;font-size:13px}.chead .cs.okc,.cs.errc{white-space:normal}
 .code{background:#0e2a47;color:#e6f0fa;padding:10px 12px;border-radius:6px;overflow:auto;margin:2px 0 10px;font-size:12.5px;white-space:pre-wrap;word-break:break-all}.form-row.col{flex-direction:column;align-items:stretch}.tokenbox{border-color:var(--ok,#2e7d32)}
 input[type=number].inp{min-width:150px}
+.preview{width:100%;height:760px;border:0;border-top:1px solid var(--line,#e3e8ee);background:#fff}.okmsg{color:#2e7d32;font-size:13px}.lab{font-size:13px;color:var(--muted);min-width:90px}

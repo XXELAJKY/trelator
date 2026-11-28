@@ -4,7 +4,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-from . import db, security, rbac, stats, config, admin, ingest, tokens, __version__
+from . import db, security, rbac, stats, config, admin, ingest, tokens, report, __version__
 
 log = logging.getLogger("teleradmon.web")
 STATIC = Path(__file__).parent / "static"
@@ -16,6 +16,13 @@ _fails = {}   # ip -> (count, first_ts)  jednoduchý limit pokusov o prihláseni
 def _test_mb(mid):
     c = db.connect()
     try: return admin.test_mailbox(c, mid)
+    finally: c.close()
+
+
+def _send_report(to, tz):
+    c = db.connect()          # vlastné spojenie – odosielanie môže trvať, nesmie blokovať zámok aplikácie
+    try:
+        return report.send(c, tz, to)
     finally: c.close()
 
 
@@ -33,11 +40,11 @@ def make_handler(app: App):
         def log_message(self, fmt, *a): log.info("%s %s", self.address_string(), fmt % a)
 
         # ---- pomocné
-        def _send(self, code, body=b"", ctype="application/json; charset=utf-8", headers=()):
+        def _send(self, code, body=b"", ctype="application/json; charset=utf-8", headers=(), csp=CSP):
             if isinstance(body, (dict, list)): body = json.dumps(body, ensure_ascii=False).encode()
             self.send_response(code)
             self.send_header("Content-Type", ctype); self.send_header("Content-Length", str(len(body)))
-            self.send_header("Content-Security-Policy", CSP); self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Security-Policy", csp); self.send_header("X-Content-Type-Options", "nosniff")
             self.send_header("Referrer-Policy", "no-referrer"); self.send_header("Cache-Control", "no-store")
             if app.tls: self.send_header("Strict-Transport-Security", "max-age=31536000")
             for k, v in headers: self.send_header(k, v)
@@ -131,6 +138,8 @@ def make_handler(app: App):
                     elif path == "/api/admin/token/create":
                         tid, tok = tokens.create(app.conn, b.get("name"), b.get("kind"), b.get("role"), b.get("days")); r = {"id": tid, "token": tok}
                     elif path == "/api/admin/token/revoke": tokens.revoke(app.conn, b.get("id")); r = {"ok": True}
+                    elif path == "/api/admin/report/save": report.save_config(app.conn, b); r = {"ok": True}
+                    elif path == "/api/admin/report/send": r = {}
                     elif path == "/api/admin/parser/test": r = admin.parser_test(app.conn, b, app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/assign": r = admin.assign_unmatched(app.conn, b.get("instance_id"), b.get("alias"), app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/reprocess": r = ingest.reprocess_unmatched(app.conn, app.cfg["timezone"])
@@ -144,10 +153,16 @@ def make_handler(app: App):
                 if r is None:
                     mid = int(b.get("id"))
                     r = _test_mb(mid) if path.endswith("/test") else admin.poll_now(db.connect, app.cfg, mid)
+                if path == "/api/admin/report/send":                       # mimo zámku
+                    to = [str(b["to"]).strip()] if b.get("to") else None
+                    if to and not report.EMAIL.match(to[0]): raise admin.AdminError("Neplatná e-mailová adresa")
+                    r = {"sent": _send_report(to, app.cfg["timezone"])}
                 log.info("admin %s: %s", user["username"], path)
                 return self._send(200, r)
             except (admin.AdminError, tokens.TokenError) as e:
                 return self._send(e.code, {"error": e.msg})
+            except report.ReportError as e:
+                return self._send(502, {"error": str(e)})
             except (TypeError, ValueError):
                 return self._send(400, {"error": "neplatné údaje"})
 
@@ -199,6 +214,14 @@ def make_handler(app: App):
             if path == "/api/admin/settings":
                 if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, admin.get_settings(app.conn, app.cfg))
+            if path == "/api/admin/report":
+                if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                with app.lock: return self._send(200, report.public(app.conn))
+            if path == "/api/admin/report/preview":
+                if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                with app.lock: html = report.build(app.conn, app.cfg["timezone"])[1]
+                return self._send(200, ('<!doctype html><meta charset="utf-8"><body style="margin:16px;background:#fff">' + html).encode("utf-8"), "text/html; charset=utf-8",
+                                  csp="default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'self'; base-uri 'none'")
             if path == "/api/admin/tokens":
                 if not c["api"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, tokens.list_tokens(app.conn))

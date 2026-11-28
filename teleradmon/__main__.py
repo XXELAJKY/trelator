@@ -1,5 +1,5 @@
 import argparse, logging, sys, threading, getpass
-from . import config, db, server, security, imap_poller, demo
+from . import config, db, server, security, imap_poller, demo, report
 
 def main():
     for _s in (sys.stdout, sys.stderr):
@@ -25,6 +25,7 @@ def main():
         security.create_user(conn, u, pw, "admin", u); print("Vytvorené."); return
     stop = threading.Event()
     threading.Thread(target=imap_poller.run_forever, args=(db.connect, cfg, stop), daemon=True).start()
+    threading.Thread(target=report.run_forever, args=(db.connect, cfg, stop), daemon=True).start()
     app = server.App(cfg, conn); srv = server.serve(app)
     logging.info("Teleradiológia Monitor na %s:%s (TLS=%s)", cfg["bind"], cfg["port"], app.tls)
     try: srv.serve_forever()

@@ -313,3 +313,46 @@ function adminApi() {
       , docs];
   });
 }
+
+/* ---------------------------------------------------------------- Ranný report */
+let REPORT_FLASH = "";
+function adminReport() {
+  return selfRefreshing(async (reload) => {
+    const d = await api("/api/admin/report");
+    const c = d.config, sm = c.smtp, st = d.state || {};
+    const msg = h("div", { class: "err" }), ok = h("div", { class: "okmsg" }, REPORT_FLASH); REPORT_FLASH = "";
+    const en = h("input", { type: "checkbox", checked: c.enabled || null });
+    const time = h("input", { class: "inp", type: "time", value: c.send_time });
+    const days = d.days.map((n, i) => [i, h("input", { type: "checkbox", checked: c.weekdays.includes(i) || null }), n]);
+    const rec = h("textarea", { class: "inp wide mono", rows: 4, placeholder: "jedna adresa na riadok" }, c.recipients.join("\n"));
+    const host = h("input", { class: "inp", value: sm.host, placeholder: "smtp.priklad.sk" }), port = h("input", { class: "inp", type: "number", value: sm.port });
+    const sec = h("select", { class: "inp" }, [["ssl", "SSL/TLS (465)"], ["starttls", "STARTTLS (587)"]].map(([k, v]) => h("option", { value: k, selected: k === sm.security || null }, v)));
+    const user = h("input", { class: "inp", value: sm.username, placeholder: "Prihlasovacie meno (voliteľné)", autocomplete: "off" });
+    const pw = h("input", { class: "inp", type: "password", placeholder: sm.has_password ? "•••••• (uložené, ponechať prázdne)" : "Heslo", autocomplete: "new-password" });
+    const from = h("input", { class: "inp", value: sm.from_addr, placeholder: "report@priklad.sk" });
+    const test = h("input", { class: "inp", placeholder: "adresa pre skúšobný e-mail" });
+    const body = () => ({ enabled: en.checked, send_time: time.value, weekdays: days.filter((x) => x[1].checked).map((x) => x[0]), recipients: rec.value,
+      smtp: { host: host.value, port: Number(port.value), security: sec.value, username: user.value, from_addr: from.value, password: pw.value || undefined } });
+    const say = (t, bad) => { msg.textContent = bad ? t : ""; ok.textContent = bad ? "" : t; };
+    const save = async () => { try { await api("/api/admin/report/save", { method: "POST", body: JSON.stringify(body()) }); REPORT_FLASH = "Uložené."; await reload(); } catch (e) { say(e.message, true); } };
+    const send = async (to) => {
+      try { await api("/api/admin/report/save", { method: "POST", body: JSON.stringify(body()) }); const r = await api("/api/admin/report/send", { method: "POST", body: JSON.stringify({ to }) }); say("Odoslané: " + r.sent + " e-mail(ov).", false); }
+      catch (e) { say(e.message, true); }
+    };
+    const frame = h("iframe", { class: "preview", src: "/api/admin/report/preview", title: "Náhľad reportu" });
+    const stat = st.last_sent ? "Naposledy odoslaný " + st.last_sent + (st.count ? " (" + st.count + " príjemcov)" : "") : "Zatiaľ neodoslaný";
+    return [
+      h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Ranný e-mailový report"),
+        h("div", { class: "cs" }, "Každý vybraný deň v zadanom čase príde súhrn za včerajšok (odoslané, prijaté, porovnanie s minulým rokom, pracoviská, upozornenia). Bez osobných údajov pacientov."))),
+        h("div", { class: "form-row" }, h("label", { class: "inl" }, en, " Zapnúť odosielanie"), h("label", { class: "inl" }, "Čas ", time),
+          ...days.map(([, cb, n]) => h("label", { class: "inl" }, cb, " ", n))),
+        h("div", { class: "form-row" }, h("span", { class: "lab" }, "Príjemcovia"), rec),
+        h("div", { class: "form-row" }, host, port, sec), h("div", { class: "form-row" }, user, pw, from),
+        h("div", { class: "form-row" }, h("button", { class: "btn pri", on: { click: save } }, "Uložiť"), test,
+          h("button", { class: "btn", on: { click: () => test.value.trim() ? send(test.value.trim()) : say("Zadajte adresu pre skúšobný e-mail.", true) } }, "Poslať skúšobný"),
+          h("button", { class: "btn", title: "Odošle report všetkým príjemcom teraz", on: { click: () => confirm("Odoslať report teraz všetkým príjemcom?") && send(null) } }, "Poslať všetkým teraz")),
+        h("div", { class: "form-row col" }, msg, ok, h("div", { class: "muted small" }, stat + (st.last_error ? " · posledná chyba: " + st.last_error : ""))),
+        h("div", { class: "form-row" }, h("span", { class: "muted small" }, "Heslo sa ukladá do úložiska hesiel Windows (alebo premennej TELERADMON_SMTP_PASSWORD) a nikdy sa nezobrazuje."))),
+      h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Náhľad"), h("div", { class: "cs" }, "Ako by report vyzeral teraz (podľa včerajších dát)."))), frame)];
+  });
+}

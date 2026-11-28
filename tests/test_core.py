@@ -413,3 +413,84 @@ def test_web_api_v1_and_rss(web):
     # ostatné roly nemajú prístup k správe tokenov
     jm = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "marketing", "password": "marketing"}, jm)
     assert call(web, "/api/admin/tokens", jar=jm)[0] == 403 and call(web, "/api/admin/token/create", {"name": "x", "kind": "api", "role": "admin"}, jm)[0] == 403
+
+
+# ---- Ranný report
+import smtplib
+from datetime import datetime, timedelta
+from zoneinfo import ZoneInfo
+from teleradmon import report, vault
+
+TZ = "Europe/Bratislava"
+
+class FakeSMTP:
+    sent, logins, started = [], [], []
+    def __init__(self, host, port, timeout=0, context=None): self.host, self.port = host, port
+    def __enter__(self): return self
+    def __exit__(self, *a): return False
+    def starttls(self, context=None): FakeSMTP.started.append(self.host)
+    def login(self, u, p): FakeSMTP.logins.append((u, p))
+    def send_message(self, m): FakeSMTP.sent.append(m)
+
+@pytest.fixture
+def rconn(monkeypatch):
+    monkeypatch.setattr(vault, "_backend", {})
+    monkeypatch.setattr(smtplib, "SMTP_SSL", FakeSMTP); monkeypatch.setattr(smtplib, "SMTP", FakeSMTP)
+    FakeSMTP.sent, FakeSMTP.logins, FakeSMTP.started = [], [], []
+    c = db.connect(":memory:"); demo.seed(c, days=20)
+    return c
+
+GOOD = {"enabled": True, "send_time": "06:30", "weekdays": [0, 1, 2, 3, 4], "recipients": "a@example.test, b@example.test\nA@example.test",
+        "smtp": {"host": "smtp.example.test", "port": 465, "security": "ssl", "username": "robot", "from_addr": "robot@example.test", "password": "tajne-heslo"}}
+
+def test_report_config_validation(rconn):
+    report.save_config(rconn, GOOD)
+    pub = report.public(rconn)
+    assert pub["config"]["recipients"] == ["a@example.test", "b@example.test"] and pub["config"]["smtp"]["has_password"]
+    assert "tajne-heslo" not in json.dumps(pub) and "tajne-heslo" not in str(rconn.execute("SELECT * FROM settings").fetchall())
+    for bad in ({"send_time": "25:00"}, {"weekdays": []}, {"recipients": "nie-adresa"}, {"smtp": {"security": "none"}}, {"smtp": {"port": 0}}, {"smtp": {"host": "zly host!"}}):
+        with pytest.raises(admin.AdminError): report.save_config(rconn, bad)
+    with pytest.raises(admin.AdminError): report.save_config(rconn, {"enabled": True, "recipients": "", "smtp": {"host": ""}})        # zapnúť bez údajov nejde
+
+def test_report_content_and_send(rconn):
+    report.save_config(rconn, GOOD)
+    subj, html, text = report.build(rconn, TZ)
+    assert "denný report" in subj and "Odoslané" in html and "Pracoviská s aktivitou" in text
+    assert "Testova" not in html + text and "9001019999" not in html + text
+    assert report.send(rconn, TZ) == 2 and len(FakeSMTP.sent) == 2 and FakeSMTP.logins == [("robot", "tajne-heslo")]
+    m = FakeSMTP.sent[0]; assert m["To"] == "a@example.test" and m.is_multipart() and m["From"] == "robot@example.test"
+    assert report.send(rconn, TZ, ["x@example.test"]) == 1
+    report.save_config(rconn, {"smtp": {"security": "starttls", "port": 587}}); report.send(rconn, TZ, ["x@example.test"]); assert FakeSMTP.started
+    vault._backend.clear()
+    with pytest.raises(report.ReportError): report.send(rconn, TZ)                                    # chýba heslo
+
+def test_report_scheduler(rconn):
+    report.save_config(rconn, GOOD)
+    mon = datetime(2026, 11, 30, 6, 0, tzinfo=ZoneInfo(TZ))                                            # pondelok
+    assert report.tick(rconn, TZ, mon) is None                                                         # skoro
+    assert report.tick(rconn, TZ, mon.replace(hour=6, minute=31)) == "sent" and len(FakeSMTP.sent) == 2
+    assert report.tick(rconn, TZ, mon.replace(hour=9)) is None                                         # dnes už odoslané
+    assert report.tick(rconn, TZ, mon + timedelta(days=5, hours=7)) is None                            # sobota – nepracovný deň
+    tue = mon + timedelta(days=1, hours=7)
+    assert report.tick(rconn, TZ, tue) == "sent"
+    # chyby: opakovanie po 10 min, najviac 3 pokusy
+    wed = mon + timedelta(days=2, hours=7)
+    def boom(conn, tz): raise report.ReportError("SMTP padlo")
+    assert report.tick(rconn, TZ, wed, boom) == "error" and report.tick(rconn, TZ, wed + timedelta(minutes=5), boom) is None
+    assert report.tick(rconn, TZ, wed + timedelta(minutes=11), boom) == "error" and report.tick(rconn, TZ, wed + timedelta(minutes=22), boom) == "error"
+    assert report.tick(rconn, TZ, wed + timedelta(minutes=40), boom) is None                           # 3 pokusy vyčerpané
+    assert "SMTP padlo" in report.get_state(rconn)["last_error"]
+    assert report.tick(rconn, TZ, wed + timedelta(days=1)) == "sent"                                   # ďalší deň funguje
+    report.save_config(rconn, {"enabled": False}); assert report.tick(rconn, TZ, wed + timedelta(days=7, hours=1)) is None
+
+def test_web_report_endpoints(web):
+    jm = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "marketing", "password": "marketing"}, jm)
+    for pth in ("/api/admin/report", "/api/admin/report/preview"): assert call(web, pth, jar=jm)[0] == 403
+    assert call(web, "/api/admin/report/save", {"enabled": False}, jm)[0] == 403 and call(web, "/api/admin/report/send", {}, jm)[0] == 403
+    ja = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "admin", "password": "admin"}, ja)
+    assert call(web, "/api/admin/report", jar=ja)[1]["config"]["send_time"] == "06:30"
+    req = urllib.request.Request(web + "/api/admin/report/preview"); op = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(ja)); r = op.open(req)
+    body = r.read().decode(); assert "Denný report" in body and "frame-ancestors 'self'" in r.headers["Content-Security-Policy"]
+    assert call(web, "/api/admin/report/send", {"to": "zle"}, ja)[0] == 400
+    assert call(web, "/api/admin/report/send", {"to": "x@example.test"}, ja)[0] == 502                # SMTP nie je nastavený
+    assert call(web, "/api/admin/report/save", {"send_time": "99:99"}, ja)[0] == 400
