@@ -78,11 +78,6 @@ jobs:
           Get-Content $log -Tail 8
           Get-Content "$env:ProgramData\TeleradMonitor\service-install.log" -ErrorAction SilentlyContinue
           if ($p.ExitCode -ne 0) {
-            Write-Host "--- teleradmon.log"; Get-Content "$env:ProgramData\TeleradMonitor\logs\teleradmon.log" -Tail 30 -ErrorAction SilentlyContinue
-            Write-Host "--- tls dir"; Get-ChildItem "$env:ProgramData\TeleradMonitor\tls" -ErrorAction SilentlyContinue | Format-Table Name,Length
-            Write-Host "--- config"; Get-Content "$env:ProgramData\TeleradMonitor\config.json" -ErrorAction SilentlyContinue
-            Write-Host "--- curl"; curl.exe -vk --max-time 10 https://127.0.0.1:18447/api/health 2>&1 | Select-Object -First 25
-            Write-Host "--- python client"; .\.venv\Scripts\python.exe -c "import ssl,urllib.request;c=ssl.create_default_context();c.check_hostname=False;c.verify_mode=ssl.CERT_NONE;print(urllib.request.urlopen('https://127.0.0.1:18447/api/health',context=c).read())"
             exit 1
           }
           $exe = "$dir\TeleradMonitor.exe"
@@ -94,6 +89,16 @@ jobs:
           Start-Sleep 5
           if (Test-Path $exe) { Write-Host "exe ostal po odinstalovani"; Get-Content "$PWD\unins.log" -Tail 30 -ErrorAction SilentlyContinue; exit 1 }
           Write-Host "install/uninstall OK"
+      - name: Diagnostics on failure
+        if: failure()
+        shell: powershell
+        run: |
+          Write-Host "--- teleradmon.log"; Get-Content "$env:ProgramData\TeleradMonitor\logs\teleradmon.log" -Tail 30 -ErrorAction SilentlyContinue
+          Write-Host "--- tls dir"; Get-ChildItem "$env:ProgramData\TeleradMonitor\tls" -ErrorAction SilentlyContinue | Format-Table Name,Length
+          Write-Host "--- config"; Get-Content "$env:ProgramData\TeleradMonitor\config.json" -ErrorAction SilentlyContinue
+          Write-Host "--- curl"; curl.exe -vk --max-time 10 https://127.0.0.1:18447/api/health 2>&1 | Select-Object -First 25
+          Write-Host "--- python client"; .\.venv\Scripts\python.exe -c "import ssl,urllib.request;c=ssl.create_default_context();c.check_hostname=False;c.verify_mode=ssl.CERT_NONE;print(urllib.request.urlopen('https://127.0.0.1:18447/api/health',context=c).read())"
+          Get-EventLog -LogName Application -Newest 8 -EntryType Error -ErrorAction SilentlyContinue | Format-List TimeGenerated,Source,Message
       - uses: actions/upload-artifact@v4
         with: { name: TeleradMonitor-Setup, path: installer/Output/TeleradMonitor-Setup-*.exe }
       - uses: actions/upload-artifact@v4
