@@ -60,3 +60,5 @@ td .err{min-height:0}
 .svcell{min-width:230px}.svc label{white-space:nowrap}.svc[hidden],.svcell [hidden]{display:none}.svc.off{opacity:1}
 td .inp:not(.wide){max-width:190px}
 .inp.narrow{width:90px}.okc{color:var(--ok)}.errc{color:var(--err)}.pad{padding:4px 18px}.stage{display:inline-block;min-width:170px;font-size:13px}.chead .cs.okc,.cs.errc{white-space:normal}
+.code{background:#0e2a47;color:#e6f0fa;padding:10px 12px;border-radius:6px;overflow:auto;margin:2px 0 10px;font-size:12.5px;white-space:pre-wrap;word-break:break-all}.form-row.col{flex-direction:column;align-items:stretch}.tokenbox{border-color:var(--ok,#2e7d32)}
+input[type=number].inp{min-width:150px}

@@ -56,4 +56,8 @@ def connect(path=None) -> sqlite3.Connection:
     cols = [r[1] for r in c.execute("PRAGMA table_info(instances)")]
     if "own" not in cols:
         c.execute("ALTER TABLE instances ADD COLUMN own INTEGER NOT NULL DEFAULT 1")
+    tcols = [r[1] for r in c.execute("PRAGMA table_info(api_tokens)")]
+    for col, ddl in (("role", "TEXT NOT NULL DEFAULT 'marketing'"), ("prefix", "TEXT NOT NULL DEFAULT ''"), ("expires", "TEXT"), ("last_used", "TEXT")):
+        if col not in tcols:
+            c.execute(f"ALTER TABLE api_tokens ADD COLUMN {col} {ddl}")
     return c

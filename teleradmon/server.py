@@ -4,7 +4,7 @@ from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from http.cookies import SimpleCookie
 from pathlib import Path
 from urllib.parse import urlparse, parse_qs
-from . import db, security, rbac, stats, config, admin, ingest, __version__
+from . import db, security, rbac, stats, config, admin, ingest, tokens, __version__
 
 log = logging.getLogger("teleradmon.web")
 STATIC = Path(__file__).parent / "static"
@@ -66,6 +66,8 @@ def make_handler(app: App):
             if not self._host_ok(): return self._send(421, {"error": "neplatný názov servera"})
             u = urlparse(self.path); q = {k: v[0] for k, v in parse_qs(u.query).items()}
             if u.path == "/api/health": return self._send(200, {"ok": True, "version": __version__})
+            if u.path.startswith("/api/v1/"): return self._token_get(u.path, q)
+            if u.path == "/rss/feed.xml": return self._rss(q)
             if u.path.startswith("/api/"):
                 user, _ = self._user()
                 if not user: return self._send(401, {"error": "neprihlásený"})
@@ -88,9 +90,37 @@ def make_handler(app: App):
             if u.path.startswith("/api/admin/"): return self._admin_post(user, u.path, body)
             return self._send(404, {"error": "nenájdené"})
 
+        def _token_user(self, plain, kind):
+            ip = self.client_address[0]; n, t0 = _fails.get("t" + ip, (0, time.time()))
+            if time.time() - t0 > 600: n, t0 = 0, time.time()
+            if n >= 30: return None, self._send(429, {"error": "príliš veľa pokusov, skúste neskôr"})
+            with app.lock: u = tokens.authenticate(app.conn, plain, kind)
+            if not u:
+                _fails["t" + ip] = (n + 1, t0)
+                return None, self._send(401, {"error": "neplatný alebo expirovaný token"}, headers=[("WWW-Authenticate", "Bearer")])
+            return u, None
+
+        def _token_get(self, path, q):
+            h = self.headers.get("Authorization") or ""
+            user, err = self._token_user(h[7:].strip() if h[:7].lower() == "bearer " else "", "api")
+            if not user: return err
+            sub = path[len("/api/v1"):]
+            if sub == "/instances":
+                with app.lock: return self._send(200, tokens.list_workplaces(app.conn))
+            if sub == "/overview" or (sub.startswith("/instances/") and sub.endswith("/events")):
+                return self._api_get(user, "/api" + sub, q)
+            return self._send(404, {"error": "nenájdené"})
+
+        def _rss(self, q):
+            user, err = self._token_user(q.get("token", ""), "rss")
+            if not user: return err
+            base = ("https" if app.tls else "http") + "://" + (self.headers.get("Host") or app.cfg["server_name"]) + "/"
+            with app.lock: body = tokens.rss(app.conn, user, base, app.cfg["timezone"])
+            return self._send(200, body, "application/rss+xml; charset=utf-8")
+
         def _admin_post(self, user, path, b):
             c = rbac.caps(user["role"])
-            need = "users" if path.startswith("/api/admin/user/") else "settings"
+            need = "users" if path.startswith("/api/admin/user/") else "api" if path.startswith("/api/admin/token/") else "settings"
             if not c[need]: return self._send(403, {"error": "nedostatočné oprávnenie"})
             try:
                 with app.lock:
@@ -98,6 +128,9 @@ def make_handler(app: App):
                     elif path == "/api/admin/instance/delete": admin.delete_instance(app.conn, int(b.get("id"))); r = {"ok": True}
                     elif path == "/api/admin/alias/add": r = {"id": admin.add_alias(app.conn, b.get("instance_id"), b.get("alias"))}
                     elif path == "/api/admin/alias/remove": admin.remove_alias(app.conn, b.get("id")); r = {"ok": True}
+                    elif path == "/api/admin/token/create":
+                        tid, tok = tokens.create(app.conn, b.get("name"), b.get("kind"), b.get("role"), b.get("days")); r = {"id": tid, "token": tok}
+                    elif path == "/api/admin/token/revoke": tokens.revoke(app.conn, b.get("id")); r = {"ok": True}
                     elif path == "/api/admin/parser/test": r = admin.parser_test(app.conn, b, app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/assign": r = admin.assign_unmatched(app.conn, b.get("instance_id"), b.get("alias"), app.cfg["timezone"])
                     elif path == "/api/admin/unmatched/reprocess": r = ingest.reprocess_unmatched(app.conn, app.cfg["timezone"])
@@ -113,7 +146,7 @@ def make_handler(app: App):
                     r = _test_mb(mid) if path.endswith("/test") else admin.poll_now(db.connect, app.cfg, mid)
                 log.info("admin %s: %s", user["username"], path)
                 return self._send(200, r)
-            except admin.AdminError as e:
+            except (admin.AdminError, tokens.TokenError) as e:
                 return self._send(e.code, {"error": e.msg})
             except (TypeError, ValueError):
                 return self._send(400, {"error": "neplatné údaje"})
@@ -166,6 +199,9 @@ def make_handler(app: App):
             if path == "/api/admin/settings":
                 if not c["settings"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, admin.get_settings(app.conn, app.cfg))
+            if path == "/api/admin/tokens":
+                if not c["api"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
+                with app.lock: return self._send(200, tokens.list_tokens(app.conn))
             if path == "/api/admin/users":
                 if not c["users"]: return self._send(403, {"error": "nedostatočné oprávnenie"})
                 with app.lock: return self._send(200, admin.list_users(app.conn))

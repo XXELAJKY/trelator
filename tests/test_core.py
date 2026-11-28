@@ -353,3 +353,63 @@ def test_parser_test_dry_run(conn, web):
     assert before == conn.execute("SELECT (SELECT COUNT(*) FROM events)+(SELECT COUNT(*) FROM raw_mails)+(SELECT COUNT(*) FROM unmatched)").fetchone()[0]
     jar = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "recepcia", "password": "recepcia"}, jar)
     assert call(web, "/api/admin/parser/test", {"subject": "x", "text": "y"}, jar)[0] == 403
+
+
+# ---- API tokeny, REST v1, RSS
+from teleradmon import tokens
+
+def raw_get(base, path, headers=None):
+    req = urllib.request.Request(base + path, headers=headers or {})
+    try:
+        r = urllib.request.urlopen(req); return r.status, r.read(), r.headers
+    except urllib.error.HTTPError as e:
+        return e.code, e.read(), e.headers
+
+def test_tokens_lifecycle(conn):
+    tid, tok = tokens.create(conn, "Grafana", "api", "marketing", 30)
+    assert tok.startswith("tm_") and len(tok) > 30
+    assert tok not in str(conn.execute("SELECT * FROM api_tokens").fetchall()[0][:])       # v DB nie je token, len hash
+    assert tokens.authenticate(conn, tok, "api")["role"] == "marketing"
+    assert tokens.authenticate(conn, tok, "rss") is None and tokens.authenticate(conn, tok + "x", "api") is None
+    assert tokens.list_tokens(conn)[0]["last_used"]
+    conn.execute("UPDATE api_tokens SET expires='2000-01-01T00:00:00+00:00'"); conn.commit()
+    assert tokens.authenticate(conn, tok, "api") is None and tokens.list_tokens(conn)[0]["expired"]
+    for bad in (("", "api", "admin"), ("x", "ftp", "admin"), ("x", "api", "ekonom"), ("x", "api", "recepcia")):
+        with pytest.raises(tokens.TokenError): tokens.create(conn, *bad)
+    with pytest.raises(tokens.TokenError): tokens.create(conn, "x", "api", "admin", 99999)
+    tokens.revoke(conn, tid)
+    with pytest.raises(tokens.TokenError): tokens.revoke(conn, tid)
+
+def test_web_api_v1_and_rss(web):
+    ja = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "admin", "password": "admin"}, ja)
+    st, r, _ = call(web, "/api/admin/token/create", {"name": "t1", "kind": "api", "role": "marketing"}, ja); assert st == 200
+    api_tok = r["token"]
+    st, r, _ = call(web, "/api/admin/token/create", {"name": "feed", "kind": "rss", "role": "marketing"}, ja); rss_tok = r["token"]
+    assert [t["name"] for t in call(web, "/api/admin/tokens", jar=ja)[1]] == ["feed", "t1"]
+    assert "token_hash" not in json.dumps(call(web, "/api/admin/tokens", jar=ja)[1])
+    H = {"Authorization": "Bearer " + api_tok}
+    st, body, _ = raw_get(web, "/api/v1/overview?period=7d", H); d = json.loads(body)
+    assert st == 200 and "kpi" in d and any(r["own"] for r in d["rows"])
+    assert raw_get(web, "/api/v1/instances", H)[0] == 200
+    iid_ = json.loads(raw_get(web, "/api/v1/instances", H)[1])[0]["id"]
+    assert raw_get(web, f"/api/v1/instances/{iid_}/events", H)[0] == 200
+    assert raw_get(web, "/api/v1/overview")[0] == 401                                              # bez tokenu
+    assert raw_get(web, "/api/v1/overview", {"Authorization": "Bearer zly"})[0] == 401
+    assert raw_get(web, "/api/v1/overview", {"Authorization": "Bearer " + rss_tok})[0] == 401      # RSS token nie je API token
+    assert raw_get(web, "/api/v1/admin/users", H)[0] == 404 and raw_get(web, "/api/v1/unmatched", H)[0] == 404
+    assert call(web, "/api/overview", headers=H)[0] == 401                                         # token nefunguje na cookie API
+    assert call(web, "/api/admin/tokens", headers=H)[0] == 401
+    # RSS
+    st, body, hd = raw_get(web, "/rss/feed.xml?token=" + rss_tok)
+    assert st == 200 and "rss+xml" in hd["Content-Type"]
+    import xml.etree.ElementTree as ET
+    root = ET.fromstring(body); titles = [i.findtext("title") for i in root.iter("item")]
+    assert any(t.startswith("Súhrn za") for t in titles)
+    assert "Testova" not in body.decode() and "9001019999" not in body.decode()                    # žiadne osobné údaje
+    assert raw_get(web, "/rss/feed.xml?token=" + api_tok)[0] == 401 and raw_get(web, "/rss/feed.xml")[0] == 401
+    # revoke -> okamžite prestane fungovať
+    tid = [t["id"] for t in call(web, "/api/admin/tokens", jar=ja)[1] if t["name"] == "t1"][0]
+    assert call(web, "/api/admin/token/revoke", {"id": tid}, ja)[0] == 200 and raw_get(web, "/api/v1/overview", H)[0] == 401
+    # ostatné roly nemajú prístup k správe tokenov
+    jm = http.cookiejar.CookieJar(); call(web, "/api/login", {"username": "marketing", "password": "marketing"}, jm)
+    assert call(web, "/api/admin/tokens", jar=jm)[0] == 403 and call(web, "/api/admin/token/create", {"name": "x", "kind": "api", "role": "admin"}, jm)[0] == 403

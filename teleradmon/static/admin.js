@@ -260,3 +260,56 @@ function adminParser() {
     h("div", { class: "cs" }, "Vložte e-mail a uvidíte, ako ho aplikácia rozpozná a ku ktorému pracovisku by ho priradila. Obsahuje osobné údaje, preto je stránka len pre administrátora."))),
     h("div", { class: "form-row" }, subject), h("div", { class: "form-row" }, text), h("div", { class: "form-row" }, h("button", { class: "btn pri", on: { click: run } }, "Vyskúšať")), msg), out);
 }
+
+/* ---------------------------------------------------------------- API & RSS */
+const KIND_LABEL = { api: "REST API", rss: "RSS" };
+
+function adminApi() {
+  return selfRefreshing(async (reload) => {
+    const base = location.origin;
+    const isAdmin = S.me && S.me.caps.api;
+    const code = (t) => h("pre", { class: "code mono" }, t);
+    const docs = h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Použitie"),
+      h("div", { class: "cs" }, "API je len na čítanie. Token sa posiela v hlavičke Authorization, údaje zodpovedajú roli tokenu (rodné čísla bez maskovania iba pri roli admin/marketing)."))),
+      h("div", { class: "form-row col" },
+        h("b", {}, "Prehľad štatistík"), code(`curl -H "Authorization: Bearer <token>" "${base}/api/v1/overview?period=7d&compare=1"`),
+        h("div", { class: "muted small" }, "period: today, yesterday, 7d, 30d, month, year alebo custom (+ from, to); system: ALL, EPACS, T3C"),
+        h("b", {}, "Zoznam pracovísk"), code(`curl -H "Authorization: Bearer <token>" "${base}/api/v1/instances"`),
+        h("b", {}, "Udalosti pracoviska"), code(`curl -H "Authorization: Bearer <token>" "${base}/api/v1/instances/<id>/events?day=2026-11-27&direction=SENT"`),
+        h("b", {}, "RSS kanál (súhrn za včera, nezaradené e-maily, chyby prenosu – bez osobných údajov)"), code(`${base}/rss/feed.xml?token=<rss token>`)));
+    if (!isAdmin) return [h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "API & RSS"),
+      h("div", { class: "cs" }, "Tokeny vytvára a spravuje administrátor. Požiadajte o token pre svoju aplikáciu alebo čítačku RSS.")))), docs];
+
+    const msg = h("div", { class: "err" }), shown = h("div", {});
+    const name = h("input", { class: "inp", placeholder: "Názov (napr. Grafana, Outlook RSS)" });
+    const kind = h("select", { class: "inp" }, Object.entries(KIND_LABEL).map(([k, v]) => h("option", { value: k }, v)));
+    const role = h("select", { class: "inp" }, [["marketing", "Marketing (čítanie)"], ["admin", "Admin (čítanie)"]].map(([k, v]) => h("option", { value: k }, v)));
+    const days = h("input", { class: "inp", type: "number", min: 1, max: 3650, placeholder: "Platnosť (dni)", title: "Prázdne = bez expirácie" });
+    const create = async () => {
+      try {
+        const r = await api("/api/admin/token/create", { method: "POST", body: JSON.stringify({ name: name.value, kind: kind.value, role: role.value, days: days.value || null }) });
+        await reload();
+        const box = h("div", { class: "card tokenbox" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Nový token – zobrazí sa iba teraz"),
+          h("div", { class: "cs" }, "Skopírujte ho a uložte na bezpečné miesto. Po zatvorení stránky už nebude viditeľný."))),
+          h("div", { class: "form-row" }, h("input", { class: "inp wide mono", readonly: true, value: r.token }),
+            h("button", { class: "btn pri", on: { click: async (e) => { try { await navigator.clipboard.writeText(r.token); e.target.textContent = "Skopírované"; } catch (x) { e.target.textContent = "Označte a skopírujte ručne"; } } } }, "Kopírovať")));
+        document.querySelector(".content").prepend(box);
+      } catch (e) { msg.textContent = e.message; }
+    };
+    const list = await api("/api/admin/tokens");
+    const fmt = (t) => (t ? t.slice(0, 16).replace("T", " ") : "–");
+    const rows = list.map((t) => h("tr", {}, h("td", {}, h("b", {}, t.name)), h("td", {}, KIND_LABEL[t.kind]), h("td", {}, ROLE_LABEL[t.role]),
+      h("td", { class: "mono" }, t.prefix + "…"), h("td", { class: "mono" }, fmt(t.created_at)),
+      h("td", {}, t.expires ? h("span", { class: "badge " + (t.expired ? "b-red" : "b-ok") }, t.expired ? "expiroval " + fmt(t.expires) : "do " + fmt(t.expires)) : h("span", { class: "muted" }, "bez expirácie")),
+      h("td", { class: "mono" }, fmt(t.last_used)),
+      h("td", {}, h("button", { class: "btn", on: { click: async () => { if (confirm("Zrušiť token „" + t.name + "“? Aplikácie, ktoré ho používajú, prestanú fungovať.")) { try { await api("/api/admin/token/revoke", { method: "POST", body: JSON.stringify({ id: t.id }) }); await reload(); } catch (e) { msg.textContent = e.message; } } } } }, "Zrušiť"))));
+    return [
+      h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Nový token"),
+        h("div", { class: "cs" }, "Token umožňuje len čítanie. Rola určuje, čo uvidí. Pre RSS používajte samostatný token."))),
+        h("div", { class: "form-row" }, name, kind, role, days, h("button", { class: "btn pri", on: { click: create } }, "Vytvoriť")), msg),
+      h("div", { class: "card" }, h("div", { class: "chead" }, h("div", {}, h("div", { class: "ct" }, "Tokeny"), h("div", { class: "cs" }, list.length + " aktívnych záznamov"))),
+        h("div", { class: "tw" }, h("table", {}, h("thead", {}, h("tr", {}, ["Názov", "Typ", "Rola", "Začiatok", "Vytvorený", "Platnosť", "Naposledy použitý", ""].map((x) => h("th", {}, x)))),
+          h("tbody", {}, rows.length ? rows : h("tr", {}, h("td", { colspan: 8, class: "empty" }, "Zatiaľ žiadny token."))))))
+      , docs];
+  });
+}
