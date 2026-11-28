@@ -757,3 +757,21 @@ def test_tls_modes_and_mailbox_settings(conn, tmp_path):
     assert report.get_config(conn)["smtp"]["tls_mode"] == "strict"
     report.save_config(conn, {"smtp": {"host": "smtp.example.com", "port": 465, "security": "ssl", "tls_mode": "relaxed"}})
     assert report.get_config(conn)["smtp"]["tls_mode"] == "relaxed"
+
+
+def test_https_idle_connection_does_not_block_server(tmp_path, monkeypatch):
+    import ssl, socket
+    from teleradmon import backup, config
+    monkeypatch.setenv("TELERADMON_DATA", str(tmp_path))
+    c, k = backup.make_cert(["127.0.0.1"])
+    cfg = config.load(); cfg["port"] = 0; cfg["bind"] = "127.0.0.1"
+    srv = server.serve(server.App(cfg, db.connect(":memory:"))); threading.Thread(target=srv.serve_forever, daemon=True).start()
+    port = srv.server_address[1]
+    idle = [socket.create_connection(("127.0.0.1", port)) for _ in range(3)]          # spojenia, ktoré nikdy nepošlú ClientHello
+    try:
+        ctx = ssl.create_default_context(cafile=c)
+        for _ in range(3):
+            assert urllib.request.urlopen(f"https://127.0.0.1:{port}/api/health", context=ctx, timeout=5).status == 200
+    finally:
+        for s_ in idle: s_.close()
+        srv.shutdown()

@@ -37,6 +37,7 @@ class App:
 
 def make_handler(app: App):
     class H(BaseHTTPRequestHandler):
+        timeout = 60                              # nečinné spojenie sa po minúte zatvorí (nezostanú visieť vlákna)
         server_version = "TeleradMonitor"
         sys_version = ""
         def log_message(self, fmt, *a): log.info("%s %s", self.address_string(), fmt % a)
@@ -277,10 +278,33 @@ def make_handler(app: App):
             self._send(200, f.read_bytes(), ctype)
     return H
 
+class _Server(ThreadingHTTPServer):
+    """TLS handshake sa robí až vo vlákne spojenia (s časovým limitom), nie v slučke prijímania spojení. Inak by jediné
+    nečinné spojenie (predpripojenie prehliadača, skener portov, monitoring) zablokovalo celý server."""
+    ctx = None
+    daemon_threads = True
+    request_queue_size = 64
+
+    def finish_request(self, request, client_address):
+        if not self.ctx:
+            return super().finish_request(request, client_address)
+        request.settimeout(10)
+        try:
+            conn = self.ctx.wrap_socket(request, server_side=True)
+        except (ssl.SSLError, OSError):
+            return                                   # zlyhaný alebo nedokončený handshake, spojenie sa zahodí
+        try:
+            conn.settimeout(None)
+            super().finish_request(conn, client_address)
+        finally:
+            try: conn.close()
+            except OSError: pass
+
+
 def serve(app: App):
-    srv = ThreadingHTTPServer((app.cfg["bind"], app.cfg["port"]), make_handler(app))
+    srv = _Server((app.cfg["bind"], app.cfg["port"]), make_handler(app))
     if app.tls:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER); ctx.minimum_version = ssl.TLSVersion.TLSv1_2
         ctx.load_cert_chain(app.cfg["tls_cert"], app.cfg["tls_key"])
-        srv.socket = ctx.wrap_socket(srv.socket, server_side=True)
+        srv.ctx = ctx
     return srv
