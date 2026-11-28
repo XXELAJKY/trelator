@@ -127,7 +127,7 @@ if (-not $NoStart) {
     $okh = $false
     for ($i = 0; $i -lt 15 -and -not $okh; $i++) {
         try {
-            if ($scheme -eq 'https') { [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
+            if ($scheme -eq 'https') { [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true } }
             $r = Invoke-WebRequest $url -UseBasicParsing -TimeoutSec 5; $okh = ($r.StatusCode -eq 200)
         } catch { Start-Sleep 1 }
     }

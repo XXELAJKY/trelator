@@ -80,7 +80,7 @@ jobs:
           if ($p.ExitCode -ne 0) { exit 1 }
           $exe = "$dir\TeleradMonitor.exe"
           if ((& $exe service status) -ne 'RUNNING') { Write-Host "sluzba nebezi"; Get-Content "$env:ProgramData\TeleradMonitor\logs\teleradmon.log" -Tail 40 -ErrorAction SilentlyContinue; exit 1 }
-          [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
+          [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; [Net.ServicePointManager]::ServerCertificateValidationCallback = { $true }
           $r = Invoke-WebRequest https://127.0.0.1:18447/api/health -UseBasicParsing; Write-Host $r.Content
           $u = Start-Process "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES","/LOG=$PWD\unins.log" -PassThru
           [void]$u.WaitForExit(120000)
